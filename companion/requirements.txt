@@ -1,0 +1,11 @@
+websockets>=12
+mss
+pillow
+pynput
+psutil
+pystray
+winsdk; sys_platform == "win32"
+soundcard>=0.4.3; sys_platform == "win32"
+numpy<2
+dxcam; sys_platform == "win32"
+comtypes; sys_platform == "win32"

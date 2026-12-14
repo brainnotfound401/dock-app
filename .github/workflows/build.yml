@@ -1,0 +1,117 @@
+name: Build APK, laptop app and download site
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # GitHub's Ubuntu machines already have the Android SDK installed
+      - name: Point Gradle at the Android SDK
+        run: echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Load the signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > android/app/dock.jks
+          else
+            echo "::warning::No KEYSTORE_B64 secret, so this APK will not install over older ones"
+          fi
+
+      - name: Build APK
+        working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: gradle assembleRelease --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+
+  laptop-app:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install what the app needs
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r companion/requirements.txt pyinstaller
+
+      - name: Build DockCompanion.exe
+        working-directory: companion
+        run: >
+          pyinstaller --noconfirm --onefile --windowed --name DockCompanion
+          --icon icon.ico --add-data "icon.png;." --add-data "icon.ico;."
+          --collect-all soundcard --collect-all dxcam --collect-submodules comtypes --hidden-import comtypes.client
+          --hidden-import pynput.mouse._win32 --hidden-import pynput.keyboard._win32
+          --hidden-import pystray._win32
+          dock_app.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: laptop-app
+          path: companion/dist/DockCompanion.exe
+
+  site:
+    needs: [apk, laptop-app]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: built
+
+      - name: Assemble the website
+        run: |
+          mkdir -p public/app
+          cp -r site/* public/
+          cp -r web/* public/app/
+          cp built/apk/app-release.apk public/dock.apk
+          cp built/laptop-app/DockCompanion.exe public/DockCompanion.exe
+          cp companion/companion.py public/companion.py
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+  deploy:
+    needs: site
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

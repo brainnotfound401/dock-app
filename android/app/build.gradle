@@ -1,0 +1,51 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'app.dockclock'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'app.dockclock'
+        minSdk 24
+        targetSdk 34
+        // goes up by one with every GitHub build, so Android accepts each new APK as an update
+        def run = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+        versionCode run
+        versionName "1.${run}"
+    }
+
+    // One fixed key for every build. Without it each GitHub build is signed with a new
+    // random key and Android refuses to install it over the old version.
+    def ks = file('dock.jks')
+    signingConfigs {
+        dock {
+            if (ks.exists()) {
+                storeFile ks
+                storePassword System.getenv('KEYSTORE_PASSWORD')
+                keyAlias 'dock'
+                keyPassword System.getenv('KEYSTORE_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig ks.exists() ? signingConfigs.dock : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            // the web app lives in ../web and is packed into the APK as-is
+            assets.srcDirs = ['../../web']
+        }
+    }
+}

@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Dock</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="bgfx" aria-hidden="true"></canvas>
+<div id="stage">
+
+  <!-- top bar -->
+  <header id="top">
+    <div class="row">
+      <div class="chip glass" id="chip">
+        <span class="dot" id="linkDot"></span>
+        <i data-i="laptop" class="muted"></i>
+        <b id="chipTitle">Laptop not connected</b>
+        <span class="muted" id="chipDetail">USB</span>
+      </div>
+      <div class="seg glass" role="group" aria-label="Connection type">
+        <button data-link="usb" aria-pressed="true"><i data-i="usb"></i>USB</button>
+        <button data-link="wifi" aria-pressed="false"><i data-i="wifi"></i>Wi-Fi</button>
+        <button data-link="bt" aria-pressed="false"><i data-i="bt"></i>Bluetooth</button>
+      </div>
+    </div>
+    <div class="row">
+      <button class="chip glass" id="extBtn"><i data-i="ext"></i><b>Extend</b></button>
+      <div class="chip glass"><i data-i="battery" id="batIcon"></i><b id="batText">--</b></div>
+      <button class="round glass" id="menuBtn" aria-label="Screen options" aria-expanded="false"><i data-i="menu"></i></button>
+    </div>
+  </header>
+
+  <!-- clock -->
+  <section id="clock">
+    <canvas id="clockfx" aria-hidden="true"></canvas>
+    <div id="clockwrap">
+      <div class="glow" style="filter:blur(40px);opacity:.1"><div class="lit"></div></div>
+      <div class="glow" style="filter:blur(14px);opacity:.2"><div class="lit"></div></div>
+      <div id="ampm"><div><span id="am">AM</span></div></div>
+      <div class="glow" style="filter:drop-shadow(0 0 3px rgba(255,255,255,.22))"><div class="lit" id="fill"></div></div>
+    </div>
+    <div id="cinfo">
+      <span class="ci" id="wx"><i id="wxIcon"></i><b id="wxTemp">--°</b><span id="wxText">Weather</span></span>
+      <div id="datel"></div>
+      <span class="ci" id="stats"><span>CPU <b id="sCpu">--</b></span><span>RAM <b id="sRam">--</b></span><span id="sBatW"><i id="sBatI"></i><b id="sBat">--</b></span></span>
+    </div>
+  </section>
+
+  <!-- music -->
+  <section id="music" class="glass">
+    <div class="mhead"><span class="mono cyan">NOW PLAYING ON LAPTOP</span><span class="mhr"><span class="muted" id="mSrc">Not connected</span><button id="bSpk" disabled><i data-i="speaker"></i><span id="bSpkText">Play on tablet too</span></button></span></div>
+    <div class="mrow">
+      <div id="art"><svg viewBox="0 0 64 64" fill="none" stroke="#8fefff" stroke-width="2" aria-hidden="true"><circle cx="32" cy="32" r="28"/><circle cx="32" cy="32" r="18"/><circle cx="32" cy="32" r="8"/><circle cx="32" cy="32" r="2" fill="#8fefff"/></svg></div>
+      <div class="mtext"><div id="mTitle">Nothing playing</div><div id="mArtist" class="muted">Connect your laptop to see the song</div><div id="mAlbum" class="muted small"></div></div>
+      <div id="ctrls">
+        <button class="metal" id="bPrev" aria-label="Previous track"><span><i data-i="prev"></i></span></button>
+        <button class="metal big" id="bPlay" aria-label="Play or pause"><span><i data-i="pause"></i></span></button>
+        <button class="metal" id="bNext" aria-label="Next track"><span><i data-i="next"></i></span></button>
+      </div>
+    </div>
+    <div id="prog"><div id="progBar"><svg id="wave" width="100%" height="24" aria-hidden="true"><path id="wLeft"/><path id="wPlayed"/><rect id="wThumb" width="5" height="18" rx="2.5"/></svg></div><div class="times muted"><span id="tNow">0:00</span><span id="tEnd">0:00</span></div></div>
+  </section>
+
+  <!-- slideshow -->
+  <section id="show" class="glass">
+    <div id="showbox">
+      <div id="slides"></div>
+      <div id="showEmpty"><button id="addShow" class="pill"><i data-i="image"></i>Add photos</button><span class="muted small">Pick pictures from your tablet</span></div>
+      <div class="scrim"></div>
+      <button class="arrow" id="sPrev" aria-label="Previous photo" style="left:12px"><i data-i="chevL"></i></button>
+      <button class="arrow" id="sNext" aria-label="Next photo" style="right:12px"><i data-i="chevR"></i></button>
+      <span class="mono tag" style="left:20px">SLIDESHOW</span>
+      <div id="dots"></div>
+      <span class="mono tag" id="counter" style="right:20px">00 / 00</span>
+    </div>
+  </section>
+
+  <!-- notifications -->
+  <section id="notifs" class="glass">
+    <div class="nhead"><div><span class="mono muted">NOTIFICATIONS</span><span class="badge" id="nCount" hidden>0</span></div></div>
+    <div id="nlist"></div>
+    <div id="nEmpty" class="muted"></div>
+  </section>
+
+  <!-- menu -->
+  <div id="menu" hidden>
+    <div class="mhd"><span class="mono muted">OPTIONS</span><span class="cyan small" id="menuStatus"></span></div>
+    <div id="menuScroll">
+    <section class="mg open" id="gConn">
+      <button class="mgh"><i data-i="laptop"></i><b>Connection</b><span class="chev"><i data-i="chevR"></i></span></button>
+      <div class="mgb">
+      <div class="mrow2"><i data-i="bt"></i><span><b>Bluetooth laptop</b><em id="mBtSub">Android app only</em><select id="btSel" hidden></select></span></div>
+      <div class="mrow2 wifiBox"><i data-i="wifi"></i><span><b>Laptops on this Wi-Fi</b><em id="wifiSub">Tap Scan to find laptops running Dock Companion</em>
+        <div id="wifiList"></div>
+        <button class="pill" id="mScan">Scan</button></span></div>
+      <label class="mrow2 addr"><i data-i="laptop"></i><span><b>Wi-Fi address (if not found)</b><em>Shown in Dock Companion on the laptop</em><input id="addr" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="192.168.1.20:8765"></span></label>
+      <button class="mrow2" id="mPair"><i data-i="laptop"></i><span><b>Pair again</b><em>Use a new code from Dock Companion</em></span></button>
+      </div>
+    </section>
+    <section class="mg" id="gDisp">
+      <button class="mgh"><i data-i="sun"></i><b>Display</b><span class="chev"><i data-i="chevR"></i></span></button>
+      <div class="mgb">
+      <button class="mrow2" id="mKeep"><i data-i="sun"></i><span><b>Keep screen on</b><em id="mKeepSub">On</em></span></button>
+      <button class="mrow2" id="mLock"><i data-i="tablet"></i><span><b>Show over lock screen</b><em id="mLockSub">On</em></span></button>
+      <button class="mrow2" id="mDream"><i data-i="batteryc"></i><span><b>Start Dock when charging</b><em>Opens Android settings: pick Dock as the screen saver and choose "While charging"</em></span></button>
+      <button class="mrow2" id="mSaver"><i data-i="battery"></i><span><b>Battery saver</b><em id="mSaverSub">Auto</em></span></button>
+      <button class="mrow2" id="mClockFx"><i data-i="sun"></i><span><b>Glass fold clock background</b><em id="mClockFxSub">On</em></span></button>
+      <button class="mrow2" id="mBg"><i data-i="sun"></i><span><b>Glass fold background</b><em id="mBgSub">On</em></span></button>
+      </div>
+    </section>
+    <section class="mg" id="gClock">
+      <button class="mgh"><i data-i="image"></i><b>Clock</b><span class="chev"><i data-i="chevR"></i></span></button>
+      <div class="mgb">
+      <button class="mrow2" id="mClock"><i data-i="image"></i><span><b>Photo in clock digits</b><em>Choose a photo to show inside the time</em></span></button>
+      <button class="mrow2" id="mClockReset"><i data-i="trash"></i><span><b>Clock back to white</b><em>Remove the photo from the digits</em></span></button>
+      </div>
+    </section>
+    <section class="mg" id="gShow">
+      <button class="mgh"><i data-i="image"></i><b>Slideshow</b><span class="chev"><i data-i="chevR"></i></span></button>
+      <div class="mgb">
+      <button class="mrow2" id="mShow"><i data-i="image"></i><span><b>Add slideshow photos</b><em id="mShowSub">Pick pictures from your tablet</em></span></button>
+      <button class="mrow2" id="mShowClear"><i data-i="trash"></i><span><b>Clear slideshow photos</b><em>Remove all photos from the slideshow</em></span></button>
+      </div>
+    </section>
+    <section class="mg" id="gScr">
+      <button class="mgh"><i data-i="ext"></i><b>Laptop screen</b><span class="chev"><i data-i="chevR"></i></span></button>
+      <div class="mgb">
+      <button class="mrow2" id="mExt"><i data-i="ext"></i><span><b>Extend screen to tablet</b><em id="mExtSub">Use the tablet as a second laptop screen</em></span></button>
+      <button class="mrow2" id="mMir"><i data-i="mir"></i><span><b>Mirror laptop screen</b><em>Shows your main laptop screen</em></span></button>
+      </div>
+    </section>
+    <section class="mg" id="gNotif">
+      <button class="mgh"><i data-i="bell"></i><b>Notifications & weather</b><span class="chev"><i data-i="chevR"></i></span></button>
+      <div class="mgb">
+      <button class="mrow2" id="mNotif"><i data-i="bell"></i><span><b>Notification access</b><em id="mNotifSub">Android app only</em></span></button>
+      <label class="mrow2"><i data-i="sun"></i><span><b>Weather city</b><em>Leave empty to find it automatically</em><input id="city" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. Delhi"></span></label>
+      </div>
+    </section>
+    </div>
+  </div>
+</div>
+<input type="file" id="pickShow" accept="image/*" multiple hidden>
+<input type="file" id="pickClock" accept="image/*" hidden>
+<div id="screenView" hidden>
+  <canvas id="scr"></canvas>
+  <div id="scrNote" hidden>
+    <h2>No second screen on the laptop yet</h2>
+    <p>To extend your laptop screen onto this tablet, Windows needs a second screen. Dock Companion on the laptop sets it up for you with a free driver. This page starts by itself as soon as the new screen is ready.</p>
+    <p class="setup" id="setupState"></p>
+    <p class="muted" id="scrNoteSize"></p>
+    <div class="sheetBtns"><button class="pill" id="noteBack">Back to dock</button><button class="pill main" id="noteMirror">Show a copy (Mirror)</button></div>
+  </div>
+  <div id="scrBar">
+    <span id="scrInfo" class="mono">Waiting for laptop...</span>
+    <span class="seg2"><button id="vExt">Extend</button><button id="vMir">Mirror</button></span>
+    <span id="scrMons"></span>
+    <span class="seg2"><button id="qSmooth" class="on">Smooth</button><button id="qSharp">Sharp</button></span>
+    <label class="mono" id="scrTouchL"><input type="checkbox" id="scrTouch" checked> Touch</label>
+    <button id="scrClose" class="pill">Back to dock</button>
+  </div>
+</div>
+<div class="sheet" id="pairSheet" hidden>
+  <div class="sheetCard glass">
+    <h2>Pair with your laptop</h2>
+    <div id="pairWait" hidden>
+      <p class="waitBig" id="pairWaitText">Click <b>Allow</b> on your laptop.</p>
+      <p class="muted small">A window opened in Dock Companion on the laptop. This tablet is remembered after that.</p>
+      <p><button class="linkBtn" id="pairUseCode">Use the pairing code instead</button></p>
+    </div>
+    <div id="pairCodeArea">
+      <p>Open <b>Dock Companion</b> on your laptop and type the code it shows.</p>
+      <input id="pairCode" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="AMBER-FOX-42">
+    </div>
+    <p class="muted small" id="pairLaptop"></p>
+    <p class="err" id="pairErr"></p>
+    <div class="sheetBtns"><button class="pill" id="pairLater">Later</button><button class="pill main" id="pairBtn">Pair</button></div>
+    <p class="muted small">No laptop app yet? Download Dock Companion for Windows from the Dock website.</p>
+  </div>
+</div>
+<div class="sheet" id="permSheet" hidden>
+  <div class="sheetCard glass">
+    <h2>Paired with <span id="permLaptop"></span></h2>
+    <p>Allow these so everything works. You can change them later in Android settings.</p>
+    <div class="permRow"><div><b>Tablet notifications</b><span>Show this tablet's notifications in the panel</span></div><button class="pill" id="pNotif">Allow</button></div>
+    <div class="permRow"><div><b>Bluetooth</b><span>Connect to the laptop without a cable</span></div><button class="pill" id="pBt">Allow</button></div>
+    <div class="permRow"><div><b>Laptop notifications</b><span>Windows may ask on the laptop. Click Allow there.</span></div></div>
+    <div class="sheetBtns"><button class="pill main" id="permDone">Done</button></div>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
