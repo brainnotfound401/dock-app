@@ -30,12 +30,15 @@
       </div>
     </div>
     <div class="row">
+      <button class="chip glass" id="toolChip" hidden><i id="toolChipI"></i><b id="toolChipT"></b></button>
       <button class="chip glass" id="extBtn"><i data-i="ext"></i><b>Extend</b></button>
       <div class="chip glass"><i data-i="battery" id="batIcon"></i><b id="batText">--</b></div>
       <button class="round glass" id="menuBtn" aria-label="Screen options" aria-expanded="false"><i data-i="menu"></i></button>
     </div>
   </header>
 
+  <div id="pager">
+  <div class="page" id="pDock">
   <!-- clock -->
   <section id="clock">
     <canvas id="clockfx" aria-hidden="true"></canvas>
@@ -87,6 +90,104 @@
     <div id="nlist"></div>
     <div id="nEmpty" class="muted"></div>
   </section>
+
+  </div>
+
+  <!-- page 2: timers (swipe left) -->
+  <div class="page" id="pTools" aria-label="Timers">
+    <div id="tTabs" class="glass" role="tablist">
+      <button role="tab" data-t="timer"><i data-ti="timer"></i>Timer</button>
+      <button role="tab" data-t="sw"><i data-ti="sw"></i>Stopwatch</button>
+      <button role="tab" data-t="alarm"><i data-ti="alarm"></i>Alarm</button>
+      <button role="tab" data-t="focus"><i data-ti="focus"></i>Focus</button>
+    </div>
+
+    <section id="tMain">
+      <!-- timer -->
+      <div class="tv" data-v="timer">
+        <div class="tcol" id="tmPick">
+          <span class="mono muted">SET TIMER</span>
+          <div class="steps">
+            <div class="step" data-k="h"><button class="sb" data-d="1" aria-label="More hours">+</button><b id="tmH">00</b><button class="sb" data-d="-1" aria-label="Fewer hours">&minus;</button><span class="mono muted">HOURS</span></div>
+            <span class="colon">:</span>
+            <div class="step" data-k="m"><button class="sb" data-d="1" aria-label="More minutes">+</button><b id="tmM">05</b><button class="sb" data-d="-1" aria-label="Fewer minutes">&minus;</button><span class="mono muted">MINUTES</span></div>
+            <span class="colon">:</span>
+            <div class="step" data-k="s"><button class="sb" data-d="5" aria-label="More seconds">+</button><b id="tmS">00</b><button class="sb" data-d="-5" aria-label="Fewer seconds">&minus;</button><span class="mono muted">SECONDS</span></div>
+          </div>
+          <button class="tgo" id="tmStart">Start timer</button>
+        </div>
+        <div class="tcol" id="tmRun" hidden>
+          <div class="ringwrap"><svg viewBox="0 0 400 400" aria-hidden="true"><circle class="trk" cx="200" cy="200" r="184"/><circle class="arc" id="tmArc" cx="200" cy="200" r="184"/></svg>
+            <div class="rtext"><span class="mono muted" id="tmOf">5 MIN TIMER</span><b class="big" id="tmLeft">05:00</b><span class="muted" id="tmEnds"></span></div></div>
+          <div class="tbtns"><button class="rbtn" id="tmReset"><i data-ti="reset"></i>Reset</button><button class="metal big" id="tmPlay" aria-label="Pause or resume"><span></span></button><button class="rbtn" id="tmAdd"><i data-ti="plus"></i>1 min</button></div>
+        </div>
+      </div>
+      <!-- stopwatch -->
+      <div class="tv" data-v="sw" hidden>
+        <div class="tcol">
+          <span class="mono muted">STOPWATCH</span>
+          <b class="huge" id="swTime">00:00<small>.00</small></b>
+          <span class="muted" id="swLap">&nbsp;</span>
+          <div class="tbtns"><button class="rbtn" id="swLapBtn"><i data-ti="flag"></i><span>Lap</span></button><button class="metal big" id="swPlay" aria-label="Start or stop"><span></span></button><span class="rbtn ghost"></span></div>
+        </div>
+      </div>
+      <!-- alarm -->
+      <div class="tv" data-v="alarm" hidden>
+        <div class="tcol tight">
+          <span class="mono muted" id="alTitle">NEW ALARM</span>
+          <div class="steps">
+            <div class="step" data-k="ah"><button class="sb" data-d="1" aria-label="Later hour">+</button><b id="alH">7</b><button class="sb" data-d="-1" aria-label="Earlier hour">&minus;</button></div>
+            <span class="colon">:</span>
+            <div class="step" data-k="am"><button class="sb" data-d="1" aria-label="Later minute">+</button><b id="alM">00</b><button class="sb" data-d="-1" aria-label="Earlier minute">&minus;</button></div>
+            <div class="apm"><button id="alAm">AM</button><button id="alPm">PM</button></div>
+          </div>
+          <div class="days" id="alDays"></div>
+          <input id="alLabel" type="text" maxlength="40" placeholder="Label, like Wake up" autocomplete="off">
+          <div class="arow"><button class="pill" id="alCancel" hidden>Cancel</button><button class="tgo" id="alSave">Save alarm</button></div>
+          <span class="muted small" id="alIn">&nbsp;</span>
+        </div>
+      </div>
+      <!-- focus -->
+      <div class="tv" data-v="focus" hidden>
+        <div class="tcol">
+          <div class="ringwrap"><svg viewBox="0 0 400 400" aria-hidden="true"><circle class="trk" cx="200" cy="200" r="184"/><circle class="arc" id="fcArc" cx="200" cy="200" r="184"/></svg>
+            <div class="rtext"><span class="mono" id="fcPhase">FOCUS</span><b class="big" id="fcLeft">25:00</b><span class="rdots" id="fcDots"></span></div></div>
+          <div class="tbtns"><button class="rbtn" id="fcReset"><i data-ti="reset"></i>Reset</button><button class="metal big" id="fcPlay" aria-label="Start or pause"><span></span></button><button class="rbtn" id="fcSkip"><i data-ti="skip"></i>Skip</button></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tSide" class="glass">
+      <!-- timer -->
+      <div class="tv" data-v="timer">
+        <span class="mono muted">QUICK START</span>
+        <div class="presets" id="tmPresets"></div>
+        <span class="mono muted" id="tmRecentT" hidden>RECENT</span>
+        <div class="presets" id="tmRecent"></div>
+      </div>
+      <!-- stopwatch -->
+      <div class="tv" data-v="sw" hidden>
+        <div class="shead"><span class="mono muted">LAPS</span><span class="muted small" id="swCount"></span></div>
+        <div class="list" id="swLaps"></div>
+      </div>
+      <!-- alarm -->
+      <div class="tv" data-v="alarm" hidden>
+        <div class="shead"><span class="mono muted">ALARMS</span><button class="pill sm" id="alNew"><i data-ti="plus"></i>New</button></div>
+        <div class="list" id="alList"></div>
+        <span class="muted small" id="alNote"></span>
+      </div>
+      <!-- focus -->
+      <div class="tv" data-v="focus" hidden>
+        <span class="mono muted">FOCUS TIMER</span>
+        <p class="muted small">Work in short blocks with breaks in between. After every few blocks you get a longer break.</p>
+        <div class="list" id="fcSet"></div>
+        <button class="trow" id="fcAuto"><span><b>Start the next part by itself</b><span class="muted small" id="fcAutoSub"></span></span><span class="sw"></span></button>
+        <div class="today"><b id="fcDone">0</b><span class="muted">focus blocks done today</span></div>
+      </div>
+    </section>
+  </div>
+  </div>
+  <div id="pageDots"><button data-p="0" aria-label="Dock"></button><button data-p="1" aria-label="Timers"></button></div>
 
   <!-- menu -->
   <div id="menu" hidden>
@@ -193,6 +294,14 @@
     <div class="sheetBtns"><button class="pill main" id="permDone">Done</button></div>
   </div>
 </div>
+<div id="ring" hidden role="alertdialog" aria-labelledby="ringTitle">
+  <div class="ringPulse"><i id="ringIcon"></i></div>
+  <span class="mono muted" id="ringKind">ALARM</span>
+  <h1 id="ringTitle">Alarm</h1>
+  <p class="muted" id="ringSub"></p>
+  <div class="ringBtns"><button class="pill" id="ringAlt">Snooze 5 min</button><button class="pill main" id="ringStop">Stop</button></div>
+</div>
 <script src="app.js"></script>
+<script src="tools.js"></script>
 </body>
 </html>

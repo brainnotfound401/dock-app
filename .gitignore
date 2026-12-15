@@ -1,3 +1,4 @@
 android/app/dock.jks
 android/local.properties
 *.b64
+__pycache__/

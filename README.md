@@ -15,6 +15,12 @@ site/        the download page.
 .github/     workflow: builds the APK and publishes the site on GitHub Pages.
 ```
 
+## Timers page (swipe left)
+
+Swipe left on the dock (or tap the second dot at the bottom) for **Timer**, **Stopwatch**, **Alarm** and **Focus** (work blocks with short and long breaks). Swipe right to go back. A running timer, focus block, stopwatch or the next alarm shows as a small chip in the top bar, and the page goes back to the clock by itself after 3 minutes untouched.
+
+In the Android app, alarms and timers ring even when Dock is closed, the tablet is locked or it restarted. Allow notifications when Android asks, so the alarm screen can show. In a browser, they only ring while the page is open.
+
 ## Get the APK and the download website (no installs on your computer)
 
 1. Create a new GitHub repository and push this folder to its `main` branch.
@@ -94,8 +100,13 @@ Extend screen needs USB or Wi-Fi. Bluetooth is too slow for video.
 
 Windows can't delay other apps' sound, so sync uses the free VB-Cable virtual audio device:
 Windows output -> VB-Cable -> Dock Companion -> (now) tablet and (after a measured delay) the real laptop speakers.
-The tablet reports its total delay every second (network + buffer + Android output latency) and the laptop
-waits that long, minus about 30 ms for its own speakers. A slider in the app fine-tunes it by up to 200 ms.
+Every 20 ms piece of sound is stamped with the laptop's clock. The tablet learns the difference between its clock
+and the laptop's from quick pings, and tells the laptop how much delay it needs (its worst recent Wi-Fi lateness plus
+its speaker delay). The laptop picks one fixed delay D, and both play each moment at exactly "recorded + D". Each side
+steers by the clock (playing up to 0.6% faster or slower, which you can't hear), so neither can drift: not with
+changing Wi-Fi, and not because VB-Cable and the real speakers run on slightly different clocks. D grows at once when
+Wi-Fi gets worse and shrinks after 30 calm seconds. A slider in the app fine-tunes the laptop by up to 400 ms
+(useful for Bluetooth speakers, whose delay Windows can't report).
 The app switches the Windows output to VB-Cable when sync is turned on, and back to the real speakers when sync is
 turned off, when sync stops working (a recording error, or no sound from VB-Cable for 3 seconds), and when the app quits.
 If the app is killed while on VB-Cable, it switches back at the next start. No administrator rights are needed.

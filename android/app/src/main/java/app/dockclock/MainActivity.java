@@ -44,6 +44,9 @@ public class MainActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
     private android.content.SharedPreferences prefs;
     private android.net.wifi.WifiManager.WifiLock wifiLock;
+    private static final int NOTIF_PERM = 43;
+    /** True while Dock is on screen. Then the page rings alarms itself. */
+    static volatile boolean sResumed;
 
     /** Always on: keep the screen awake, and show the dock over the lock screen. */
     private void applyAlwaysOn() {
@@ -145,6 +148,39 @@ public class MainActivity extends Activity {
         });
 
         web.loadUrl("https://" + HOST + "/index.html");
+        wakeForRing(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        setIntent(i);
+        wakeForRing(i);
+    }
+
+    /** Opened by a ringing alarm: show over the lock screen and turn the screen on. */
+    private void wakeForRing(Intent i) {
+        if (i == null || !i.getBooleanExtra("ring", false)) return;
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        } else {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                    | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        sResumed = true;
+        if (web != null) callJs("onDockResume", "");
+    }
+
+    @Override
+    protected void onPause() {
+        sResumed = false;
+        super.onPause();
     }
 
     @Override
@@ -206,6 +242,38 @@ public class MainActivity extends Activity {
 
     /** Functions the web page can call as window.DockNative.* */
     private class Bridge {
+
+        // ---- Timers page: alarms, timers and focus ----
+        @JavascriptInterface
+        public void setAlarms(String json) {
+            DockAlarms.schedule(MainActivity.this, json);
+        }
+
+        @JavascriptInterface
+        public void stopNativeRing() {
+            DockAlarms.stopRing(MainActivity.this);
+            runOnUiThread(() -> applyAlwaysOn());
+        }
+
+        @JavascriptInterface
+        public boolean isForeground() {
+            return sResumed;
+        }
+
+        /** "ok", or "ask" when Android needs permission to show the alarm screen. */
+        @JavascriptInterface
+        public String alarmPermission() {
+            if (Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                return "ask";
+            return "ok";
+        }
+
+        @JavascriptInterface
+        public void requestAlarmPermission() {
+            if (Build.VERSION.SDK_INT >= 33)
+                runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIF_PERM));
+        }
 
         @JavascriptInterface
         public boolean hasNotificationAccess() {

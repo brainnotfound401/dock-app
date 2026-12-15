@@ -170,6 +170,7 @@ function handleMsg(d) {
   else if (d.type === 'unpaired') { localStorage.removeItem('pairToken'); connected = false; needPair = true; stopSpeaker(); openPair(); paintLink(); }
   else if (!connected) return;   // nothing else counts until this tablet has paired
   else if (d.type === 'now_playing') { np = d; npAt = Date.now(); }
+  else if (d.type === 'art') { artGot = { key: d.key, src: d.src }; paintArt(); }
   else if (d.type === 'monitors') { const before = realScreens().length; mons = d.list || []; paintMons(); if (viewOn && realScreens().length !== before) applyView(); }
   else if (d.type === 'weather') { weather = d; paintWeather(); }
   else if (d.type === 'stats') { stats = d; statsAt = Date.now(); paintStats(); }
@@ -318,7 +319,7 @@ function paintSpeaker() {
 function outLatMs() { return actx ? ((actx.outputLatency || 0) + (actx.baseLatency || 0)) * 1000 : 0; }
 function stopSpeaker() {
   if (aWorker) { try { aWorker.postMessage({ stop: true }); } catch (e) {} const w = aWorker; aWorker = null; setTimeout(() => w.terminate(), 500); }
-  if (aNode) { try { aNode.disconnect(); } catch (e) {} aNode = null; }
+  if (aNode) { try { aNode.disconnect(); } catch (e) {} aNode = null; } ctxOffS = null;
   spk = false; spkWait = false; playAt = 0; aRep = null; paintSpeaker();
 }
 // load a script as a blob: works the same in the browser and inside the Android app
@@ -337,7 +338,7 @@ async function startWorkletSound() {
   aWorker.onmessage = (e) => {
     const d = e.data;
     if (d.state) onAudioState(d.state);
-    if (d.rep) aRep = { ...d.rep, rtt: d.rtt };
+    if (d.rep) aRep = { ...d.rep, rtt: d.rtt, clockOff: d.clockOff, D: d.D, maxLag: d.maxLag };
     if (d.reconnecting && spk) { $('#bSpkText').textContent = 'Reconnecting sound...'; }
   };
   aWorker.postMessage({ start: true, port: mc.port2, url: 'ws://' + addr(), token: localStorage.getItem('pairToken'),
@@ -386,7 +387,29 @@ setInterval(() => {
   sendJSON({ type: 'ping', t: performance.now() });
   if (aheadAvg) sendJSON({ type: 'audio_latency', ms: Math.round(rtt / 2 + aheadAvg * 1000 + outLatMs()) });
 }, 1000);
-setInterval(() => { if (aWorker && actx) aWorker.postMessage({ outLatMs: outLatMs() }); }, 5000);
+// Sync: when does a sample reach the speaker? Android tells us through getOutputTimestamp
+// (it includes the speaker's own delay). The player uses this to play each moment on time.
+let ctxOffS = null;
+function ctxOffNow() {
+  const abs = performance.timeOrigin + performance.now();
+  try {
+    const ts = actx.getOutputTimestamp && actx.getOutputTimestamp();
+    if (ts && ts.performanceTime > 0 && ts.contextTime > 0) {
+      const v = performance.timeOrigin + ts.performanceTime - ts.contextTime * 1000;
+      const lead = actx.currentTime * 1000 + v - abs;           // how far ahead the speaker is
+      if (lead > -5 && lead < 600) return v;
+    }
+  } catch (e) { /* older WebView */ }
+  return abs - actx.currentTime * 1000 + outLatMs();
+}
+setInterval(() => {
+  if (!aWorker || !actx || actx.state !== 'running') return;
+  const v = ctxOffNow();
+  ctxOffS = ctxOffS === null || Math.abs(v - ctxOffS) > 40 ? v : ctxOffS + (v - ctxOffS) * 0.1;
+  const lead = actx.currentTime * 1000 + ctxOffS - (performance.timeOrigin + performance.now());
+  if (aNode) aNode.port.postMessage({ ctxOff: ctxOffS });
+  aWorker.postMessage({ outLatMs: Math.max(outLatMs(), lead) });
+}, 500);
 
 /* ---------- weather (sent by the laptop) ---------- */
 function wIcon(code) {
@@ -403,7 +426,7 @@ function paintWeather() {
   $('#wx').classList.toggle('off', !ok);
   $('#wxIcon').innerHTML = svg(ok ? wIcon(weather.code) : 'cloud', 20);
   $('#wxTemp').textContent = ok ? Math.round(weather.temp) + '°' : '--°';
-  $('#wxText').textContent = ok ? [weather.text, weather.high != null ? Math.round(weather.high) + '°/' + Math.round(weather.low) + '°' : ''].filter(Boolean).join(' · ') : 'No weather yet';
+  $('#wxText').textContent = ok ? (weather.text || '') : 'No weather yet';
 }
 // the tablet gets the weather itself when it is online (the laptop can also send it, e.g. over Bluetooth)
 const WMO = { 0: 'Clear', 1: 'Mostly clear', 2: 'Partly cloudy', 3: 'Cloudy', 45: 'Fog', 48: 'Fog', 51: 'Drizzle', 53: 'Drizzle', 55: 'Drizzle', 61: 'Light rain', 63: 'Rain', 65: 'Heavy rain', 71: 'Light snow', 73: 'Snow', 75: 'Heavy snow', 80: 'Showers', 81: 'Showers', 82: 'Heavy showers', 95: 'Thunderstorm', 96: 'Thunderstorm', 99: 'Thunderstorm' };
@@ -522,6 +545,23 @@ function paintNow() {
   $('#tNow').textContent = fmt(pos); $('#tEnd').textContent = fmt(dur);
   $('#bPlay span').innerHTML = svg(live && np.playing ? 'pause' : 'play', 28);
   $('#art').style.opacity = live ? 1 : .6;
+  paintArt();
+}
+// song cover from the laptop (sent once per song); the record icon when there is none
+let artGot = null, artShown = null;
+const artDefault = $('#art').innerHTML;
+function paintArt() {
+  const live = connected && np && np.title;
+  const src = live && np.art && artGot && artGot.key === np.art ? artGot.src : null;
+  if (src === artShown) return;
+  artShown = src;
+  const box = $('#art');
+  if (src) {
+    const img = new Image(); img.alt = ''; img.src = src;
+    img.onload = () => { if (artShown !== src) return; box.innerHTML = ''; box.appendChild(img); box.classList.add('has'); };
+  } else {
+    box.innerHTML = artDefault; box.classList.remove('has');
+  }
 }
 setInterval(paintNow, 250);
 
@@ -818,7 +858,7 @@ addrBox.onchange = () => {
   localStorage.setItem('wifiAddr', v); localStorage.removeItem('wifiId'); localStorage.setItem('wifiName', v);
   if (v) { link = 'wifi'; localStorage.setItem('link', 'wifi'); } connect();
 };
-$('#menuStatus').textContent = 'v1.7';
+$('#menuStatus').textContent = 'v1.11';
 $('#menuBtn').addEventListener('click', fillBtList);
 
 
@@ -894,7 +934,7 @@ const clockfx = makeFold($('#clockfx'), () => [700, 360], { color1: '#464a51', c
 let clockFold = localStorage.getItem('clockfx') !== 'off';
 let bgOn = localStorage.getItem('bg') === 'on';
 function paintBg() {
-  clockfx.set(clockFold && !viewOn, saverOn()); $('#clock').classList.toggle('fold', clockFold && clockfx.ok);
+  clockfx.set(clockFold && !viewOn && window.dockPage !== 1, saverOn()); $('#clock').classList.toggle('fold', clockFold && clockfx.ok);
   $('#mClockFxSub').textContent = !clockfx.ok ? 'Not supported on this device' : clockFold ? 'On, tap for a plain black panel' : 'Off (plain black panel)';
   bgfx.set(bgOn && !viewOn, saverOn()); $('#mBgSub').textContent = !bgfx.ok ? 'Not supported on this device' : bgOn ? 'On, tap to go back to pitch black' : 'Off (pitch black)'; }
 $('#mClockFx').onclick = () => { clockFold = !clockFold; localStorage.setItem('clockfx', clockFold ? 'on' : 'off'); paintBg(); };
@@ -942,6 +982,9 @@ function showMenuGroup(id) {
 $$('.seg button').forEach((b) => b.addEventListener('click', () => {
   if (b.dataset.link === 'bt' && hasBt() && !btAddr()) setTimeout(() => showMenuGroup('gConn'), 50);
 }));
+
+/* ---------- shared with tools.js (timers page) ---------- */
+window.DockUI = { svg, ICONS, nat, paintBg, isViewOn: () => viewOn, saverOn: () => saverOn() };
 
 /* ---------- go ---------- */
 loadClockPhoto(); loadPhotos(); connect(); saverChanged(); paintBg(); paintWeather(); paintStats(); weatherLoop();

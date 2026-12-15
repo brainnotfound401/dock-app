@@ -233,7 +233,7 @@ class App:
         r2 = tk.Frame(inner, bg="#111113")
         r2.pack(anchor="w", fill="x")
         tk.Label(r2, text="tablet early", bg="#111113", fg=MUTED, font=("Segoe UI", 8)).pack(side="left")
-        self.adj = tk.Scale(r2, from_=-200, to=200, resolution=10, orient="horizontal", length=200, showvalue=True,
+        self.adj = tk.Scale(r2, from_=-400, to=400, resolution=10, orient="horizontal", length=200, showvalue=True,
                             bg="#111113", fg=FG, troughcolor="#26262a", highlightthickness=0, bd=0,
                             command=lambda v: core.set_feature("sync_adjust", int(float(v))))
         self.adj.set(int(core.CONFIG.get("sync_adjust", 0)))

@@ -35,6 +35,7 @@ import os
 import re
 import secrets
 import shutil
+import struct
 import threading
 import time
 from pathlib import Path
@@ -134,6 +135,55 @@ def save_state():
         log("could not save settings:", e)
 
 
+# ---------------------------------------------------------------- song cover art
+# The cover of the song that is playing, made small (256 px JPEG) and sent once per song.
+ART = {"key": None, "data": None, "tries": 0, "at": 0.0}
+
+
+def make_art(raw):
+    """Square, 256 px JPEG as a data: URL, or None."""
+    try:
+        from PIL import Image
+        import base64
+        im = Image.open(io.BytesIO(raw)).convert("RGB")
+        w, h = im.size
+        # some apps letterbox the cover in black bars: trim them first
+        try:
+            from PIL import ImageChops
+            bg = Image.new("RGB", im.size, (0, 0, 0))
+            box = ImageChops.difference(im, bg).convert("L").point(lambda v: 255 if v > 18 else 0).getbbox()
+            if box and (box[2] - box[0]) * (box[3] - box[1]) > 0.3 * w * h:
+                im = im.crop(box)
+                w, h = im.size
+        except Exception:
+            pass
+        side = min(w, h)
+        im = im.crop(((w - side) // 2, (h - side) // 2, (w + side) // 2, (h + side) // 2)).resize((256, 256), Image.LANCZOS)
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=80)
+        return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
+    except Exception as e:
+        log("cover art could not be read:", e)
+        return None
+
+
+async def fetch_art(key, loader):
+    """Fetch the cover once per song. Apps often add it a moment after the song starts, so try
+    a few times, 2 seconds apart. Returns the key when there is a cover to show."""
+    if ART["key"] != key:
+        ART.update(key=key, data=None, tries=0, at=0.0)
+    if ART["data"] is None and ART["tries"] < 4 and time.time() - ART["at"] > 2:
+        ART["tries"] += 1
+        ART["at"] = time.time()
+        try:
+            raw = await loader()
+            if raw:
+                ART["data"] = await asyncio.to_thread(make_art, raw)
+        except Exception as e:
+            log("cover art:", e)
+    return key if ART["data"] else None
+
+
 # ---------------------------------------------------------------- Windows
 async def win_session():
     from winsdk.windows.media.control import (
@@ -150,13 +200,34 @@ async def win_state():
     props = await s.try_get_media_properties_async()
     pb = s.get_playback_info()
     tl = s.get_timeline_properties()
+    key = f"{props.title}|{props.artist}|{props.album_title}"
+    art = await fetch_art(key, lambda: win_thumb(props)) if props.title else None
     return {
+        "art": art,
         "title": props.title, "artist": props.artist, "album": props.album_title,
         "playing": int(pb.playback_status) == 4,  # 4 = playing
         "position": tl.position.total_seconds(),
         "duration": tl.end_time.total_seconds(),
         "app": (s.source_app_user_model_id or "").split("!")[0].replace(".exe", ""),
     }
+
+
+async def win_thumb(props):
+    """The cover picture Windows keeps for the playing song (Spotify, browsers, Apple Music...)."""
+    ref = props.thumbnail
+    if ref is None:
+        return None
+    from winsdk.windows.storage.streams import Buffer, DataReader, InputStreamOptions
+    stream = await ref.open_read_async()
+    size = int(stream.size or 0)
+    if not size or size > 8_000_000:
+        return None
+    buf = Buffer(size)
+    await stream.read_async(buf, buf.capacity, InputStreamOptions.READ_AHEAD)
+    reader = DataReader.from_buffer(buf)
+    data = bytearray(buf.length)
+    reader.read_bytes(data)
+    return bytes(data)
 
 
 async def win_cmd(action):
@@ -183,13 +254,21 @@ async def linux_state():
     if not status:
         return None
     fmt = run("playerctl", "metadata", "--format",
-              "{{title}}\t{{artist}}\t{{album}}\t{{mpris:length}}\t{{playerName}}")
-    title, artist, album, length, player = (fmt.split("\t") + [""] * 5)[:5]
+              "{{title}}\t{{artist}}\t{{album}}\t{{mpris:length}}\t{{playerName}}\t{{mpris:artUrl}}")
+    title, artist, album, length, player, art_url = (fmt.split("\t") + [""] * 6)[:6]
+
+    async def load():
+        if art_url.startswith("file://"):
+            from urllib.parse import unquote, urlparse
+            return Path(unquote(urlparse(art_url).path)).read_bytes()
+        return None
+    art = await fetch_art(f"{title}|{artist}|{album}", load) if title else None
     try:
         pos = float(run("playerctl", "position"))
     except ValueError:
         pos = 0.0
     return {
+        "art": art,
         "title": title, "artist": artist, "album": album,
         "playing": status == "Playing", "position": pos,
         "duration": (int(length) / 1_000_000) if length.isdigit() else 0,
@@ -567,6 +646,7 @@ class Session:
         if kind == "cmd" and CONFIG["music"]:
             await do_cmd(data.get("action"))
         elif kind == "audio":
+            self.audio_ts = bool(data.get("ts"))       # new tablets: sound comes with the laptop's time
             await self.set_audio(bool(data.get("on")))
         elif kind == "need_extend":
             emit("need_extend", name=self.name)
@@ -601,6 +681,7 @@ class WsSession(Session):
         self.inflight = asyncio.Semaphore(2)   # screen pictures on the way to the tablet
         self.aq = asyncio.Queue(maxsize=60)    # sound waiting to go out: 1.2 s, so a Wi-Fi stall loses nothing
         self.apump = None
+        self.audio_ts = False
 
     async def send_json(self, obj):
         try:
@@ -681,7 +762,8 @@ class WsSession(Session):
         if not self.apump or self.apump.done():
             self.apump = asyncio.create_task(self.pump_audio())
         audio_subscribe(self)
-        await self.send_json({"type": "audio_state", "on": True, "sync": sync_active(), "rate": RATE, "channels": CH})
+        await self.send_json({"type": "audio_state", "on": True, "sync": sync_active(), "rate": RATE, "channels": CH,
+                              "d": AUDIO["D"] or None})
 
     def stop(self):
         super().stop()
@@ -694,7 +776,14 @@ class WsSession(Session):
             if self.inflight._value < 2:
                 self.inflight.release()
         elif kind == "ping":
-            await self.send_json({"type": "pong", "t": data.get("t")})
+            await self.send_json({"type": "pong", "t": data.get("t"), "lt": lclock_ms()})
+        elif kind == "audio_need" and self.authed:
+            try:
+                AUDIO["need"][self] = max(0.0, min(1500.0, float(data.get("ms", 0))))
+            except (TypeError, ValueError):
+                return
+            if update_play_delay():
+                await tell_play_delay()
         elif kind == "audio_latency" and self.authed:
             try:
                 AUDIO["lat"][self] = max(0.0, min(1500.0, float(data.get("ms", 0))))
@@ -749,10 +838,23 @@ except Exception:
     HAVE_AUDIO = False
 
 RATE, CH, BLOCK = 48000, 2, 960        # 20 ms chunks of 48 kHz stereo
-LAPTOP_OUT_MS = 30                     # rough time the laptop's own speakers take to play a sound
+_CLK0 = time.time() - time.perf_counter()
+
+
+def lclock_ms():
+    """The laptop's clock in ms. Steady (never jumps when Windows sets the time). Every bit of
+    sound is stamped with it, and the tablet learns it from pings, so both can play each moment
+    at the same agreed time."""
+    return (_CLK0 + time.perf_counter()) * 1000.0
+
+
+LAPTOP_OUT_MS = 12                     # time from the end of Windows' sound buffer to the speaker (measured buffer is added)
+BT_OUT_MS = 180                        # Bluetooth speakers and headphones are much slower
 # mode: None, "loopback" (copy what the laptop plays) or "router" (sound comes in through VB-Cable,
 # goes to the tablet, and plays on the real speakers after a delay so both play together)
-AUDIO = {"subs": set(), "mode": None, "stop": None, "delay_ms": 0.0, "lat": {}, "wake": None, "status": ""}
+AUDIO = {"subs": set(), "mode": None, "stop": None, "delay_ms": 0.0, "lat": {}, "wake": None, "status": "",
+         "need": {}, "D": 0, "low_since": None}
+PLAY_MIN_MS, PLAY_MAX_MS = 80, 1200     # the agreed "play this long after it was recorded" time
 
 
 def _com_init():
@@ -862,46 +964,150 @@ def _pick_speaker():
 
 
 def to_pcm(data):
-    return b"\x02" + (np.clip(data, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+    return (np.clip(data, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+
+
+def _ts_subs():
+    return [s for s in AUDIO["subs"] if getattr(s, "audio_ts", False)]
+
+
+def update_play_delay():
+    """Sync: pick one fixed delay D. A sound recorded at laptop time t plays at t + D on the tablet
+    AND on the laptop speakers. D only grows when a tablet says it needs more (a slow Wi-Fi), and
+    shrinks after 30 calm seconds, so it hardly ever changes and both stay locked together.
+    Returns True when D changed."""
+    needs = [v for s, v in AUDIO["need"].items() if s in AUDIO["subs"]]
+    if not needs:
+        return False
+    want = max(needs)
+    D = AUDIO["D"]
+    step = lambda ms: int(-(-ms // 20) * 20)            # round up to 20 ms
+    new = D
+    if not D or want > D:
+        new = step(want + 30)
+        AUDIO["low_since"] = None
+    elif want < D - 120:
+        now = time.time()
+        if AUDIO["low_since"] is None:
+            AUDIO["low_since"] = now
+        elif now - AUDIO["low_since"] > 30:
+            new = step(want + 40)
+            AUDIO["low_since"] = None
+    else:
+        AUDIO["low_since"] = None
+    new = max(PLAY_MIN_MS, min(PLAY_MAX_MS, new))
+    if new == D:
+        return False
+    AUDIO["D"] = new
+    AUDIO["delay_ms"] = target_delay_ms()
+    log(f"sync: play delay {D} -> {new} ms")
+    return True
+
+
+async def tell_play_delay():
+    for s in _ts_subs():
+        await s.send_json({"type": "audio_sync", "d": AUDIO["D"]})
 
 
 def target_delay_ms():
-    """How long the laptop speakers wait so they play at the same moment as the tablet."""
-    if not (CONFIG.get("sync") and AUDIO["subs"] and AUDIO["lat"]):
+    """Sync: how long after recording the laptop speakers play each moment (ms). With a new tablet
+    app this is the shared delay D, so both play together. The fine-tune slider moves the laptop
+    (positive = the laptop waits longer, for a tablet that sounds late)."""
+    if not (CONFIG.get("sync") and AUDIO["subs"]):
         return 0.0
-    tablet = max(AUDIO["lat"].values())
-    return float(max(0, min(800, tablet - LAPTOP_OUT_MS + int(CONFIG.get("sync_adjust", 0)))))
+    adjust = int(CONFIG.get("sync_adjust", 0))
+    if _ts_subs() and AUDIO["D"]:
+        return float(max(0, min(PLAY_MAX_MS + 400, AUDIO["D"] + adjust)))
+    if not AUDIO["lat"]:
+        return 0.0
+    tablet = max(AUDIO["lat"].values())              # older tablet app: follow what it reports
+    return float(max(0, min(800, tablet + adjust)))
 
 
-class DelayLine:
-    """Holds sound back by a set time. Big changes happen at once (one short gap), small ones
-    are nudged 10 ms at a time every 200 ms so the music doesn't stutter."""
+def laptop_out_ms(name):
+    """Time the chosen laptop speakers add after Windows' buffer (a guess; the slider fixes the rest)."""
+    n = (name or "").lower()
+    bt = any(k in n for k in ("bluetooth", "airpods", "buds", "headphones (", "hands-free", "wh-", "wf-", "jbl", "boat"))
+    return BT_OUT_MS if bt else LAPTOP_OUT_MS
 
-    def __init__(self, block=BLOCK, channels=CH):
+
+class Timeline:
+    """Sync: sound waiting for the laptop speakers, kept as a continuous timeline of laptop time.
+    read() returns the sound that belongs to a given moment. Small errors are fixed by playing up
+    to 0.6% faster or slower (you can't hear it), big ones by a short skip or pause. Because it
+    steers by the clock, the laptop cannot slowly drift away from the tablet, even though
+    VB-Cable and the real speakers run on slightly different clocks."""
+
+    def __init__(self, seconds=3.0):
         from collections import deque
-        self.q, self.frames, self.block, self.channels, self.n = deque(), 0, block, channels, 0
+        self.cap = int(RATE * seconds)
+        self.buf = np.zeros((self.cap, CH), dtype="float32")
+        self.w = 0                 # frames written in total
+        self.r = 0.0               # read position (in the same count)
+        self.anchors = deque()     # (frame number, laptop time of that frame)
+        self.next_ts = None
+        self.skips = self.holds = self.under = 0
+        self.err = 0.0
 
-    def delay_ms(self):
-        return max(0, self.frames) * 1000.0 / RATE
+    def _put(self, d):
+        n = len(d)
+        i = self.w % self.cap
+        first = min(n, self.cap - i)
+        self.buf[i:i + first] = d[:first]
+        if first < n:
+            self.buf[:n - first] = d[first:]
+        self.w += n
 
-    def process(self, data, target_ms):
-        self.q.append(data)
-        self.frames += len(data)
-        have = self.frames - len(data)                  # sound already waiting = current delay
-        want = int(target_ms * RATE / 1000)
-        self.n += 1
-        gap = want - have
-        if abs(gap) > RATE * 0.06 or (self.n % 20 == 0 and abs(gap) >= self.block):
-            steps = max(1, abs(gap) // self.block) if abs(gap) > RATE * 0.06 else 1
-            for _ in range(int(steps)):
-                if gap > 0:
-                    self.q.appendleft(np.zeros((self.block, self.channels), dtype="float32"))
-                    self.frames += self.block
-                elif len(self.q) > 1:
-                    self.frames -= len(self.q.popleft())
-        out = self.q.popleft()
-        self.frames -= len(out)
-        return out
+    def write(self, data, stamp):
+        if self.next_ts is not None:
+            gap = stamp - self.next_ts
+            if 25 < gap < 1000:                      # sound went missing: keep the timeline continuous
+                self._put(np.zeros((int(gap * RATE / 1000), CH), dtype="float32"))
+        if self.w + len(data) - self.r > self.cap - RATE // 10:
+            self.r = float(self.w - RATE)            # far too much waiting: keep the last second
+        self.anchors.append((self.w, stamp))
+        while len(self.anchors) > 400:
+            self.anchors.popleft()
+        self._put(data)
+        self.next_ts = stamp + len(data) * 1000.0 / RATE
+
+    def stamp_at(self, pos):
+        a = self.anchors
+        while len(a) > 1 and a[1][0] <= pos:
+            a.popleft()
+        if not a or a[0][0] > pos:
+            return None
+        return a[0][1] + (pos - a[0][0]) * 1000.0 / RATE
+
+    def read(self, n, want):
+        """n frames for the speakers; want = laptop time that should be heard at the first one."""
+        silent = np.zeros((n, CH), dtype="float32")
+        cur = self.stamp_at(self.r)
+        if cur is None:
+            return silent
+        err = cur - want                             # > 0: too early, < 0: too late
+        if err < -30:                                # late: skip ahead
+            self.r = min(float(self.w), self.r - err * RATE / 1000.0)
+            self.skips += 1
+            cur = self.stamp_at(self.r)
+            if cur is None:
+                return silent
+            err = cur - want
+        if err > 30:                                 # early: wait for the moment
+            self.holds += 1
+            return silent
+        step = 1.0 - max(-0.006, min(0.006, err * 0.0006))
+        if self.w - self.r < n * step + 2:           # not here yet
+            self.under += 1
+            return silent
+        self.err = self.err * 0.95 + err * 0.05
+        pos = self.r + np.arange(n) * step
+        i0 = np.floor(pos).astype(np.int64)
+        f = (pos - i0)[:, None].astype("float32")
+        a = self.buf[i0 % self.cap]
+        b = self.buf[(i0 + 1) % self.cap]
+        self.r += n * step
+        return a + (b - a) * f
 
 
 def realtime_thread():
@@ -948,7 +1154,8 @@ def paced_blocks(rec, stop_evt):
         realtime_thread()
         while not stop_evt.is_set():
             try:
-                q.put(rec.record(numframes=BLOCK), timeout=1)
+                block = rec.record(numframes=BLOCK)
+                q.put((block, lclock_ms() - BLOCK * 1000.0 / RATE), timeout=1)   # stamp = when it was recorded
             except _q.Full:
                 pass
             except Exception as e:
@@ -958,6 +1165,7 @@ def paced_blocks(rec, stop_evt):
     silence = np.zeros((BLOCK, CH), dtype="float32")
     step = BLOCK / RATE
     next_silence = None
+    stamp = None
     while not stop_evt.is_set():
         try:
             wait = 0.06 if next_silence is None else max(0.0, next_silence - time.time())
@@ -965,11 +1173,14 @@ def paced_blocks(rec, stop_evt):
             if isinstance(item, Exception):
                 raise item
             next_silence = None
-            yield item, True
+            block, stamp = item
+            yield block, True, stamp
         except _q.Empty:
             if next_silence is None:
                 next_silence = time.time()
-            yield silence, False                 # False = filled-in silence, not real sound
+            now = lclock_ms() - step * 1000.0
+            stamp = now if stamp is None or abs(stamp + step * 1000.0 - now) > 60 else stamp + step * 1000.0
+            yield silence, False, stamp          # False = filled-in silence, not real sound
             next_silence += step
 
 
@@ -980,9 +1191,9 @@ def run_loopback(stop_evt, sink):
     spk = soundcard.default_speaker()
     mic = soundcard.get_microphone(id=str(spk.name), include_loopback=True)
     with mic.recorder(samplerate=RATE, channels=CH) as rec:
-        for data, _real in paced_blocks(rec, stop_evt):
+        for data, _real, stamp in paced_blocks(rec, stop_evt):
             if AUDIO["subs"]:
-                sink(to_pcm(data))
+                sink(to_pcm(data), stamp)
 
 
 def run_router(stop_evt, sink):
@@ -997,16 +1208,31 @@ def run_router(stop_evt, sink):
     if spk is None:
         raise RuntimeError("no laptop speakers found")
     log("sync: playing on", spk.name)
-    line = DelayLine()
+    line = Timeline()
     AUDIO["line"] = line
+    out_ms = laptop_out_ms(spk.name)
+    # an 80 ms Windows buffer, kept about 50 ms full; how full it is gets measured, so it is counted exactly
     with mic.recorder(samplerate=RATE, channels=CH) as rec, \
-            spk.player(samplerate=RATE, channels=CH) as out:
-        for data, real in paced_blocks(rec, stop_evt):
+            spk.player(samplerate=RATE, channels=CH, blocksize=int(RATE * 0.08)) as out:
+        cap = getattr(out, "buffersize", 0) or int(RATE * 0.08)
+        keep = max(int(RATE * 0.02), min(cap - 96, int(RATE * 0.05)))
+        for data, real, stamp in paced_blocks(rec, stop_evt):
             if real:
                 AUDIO["beat"] = time.time()     # the watchdog only counts real sound from VB-Cable
             if AUDIO["subs"]:
-                sink(to_pcm(data))
-            out.play(line.process(data, AUDIO["delay_ms"]))
+                sink(to_pcm(data), stamp)
+            line.write(data, stamp)
+            try:
+                pad = int(out.currentpadding)
+            except Exception:
+                pad = keep // 2
+            n = keep - pad
+            if n < 48:
+                continue
+            heard = lclock_ms() + pad * 1000.0 / RATE + out_ms    # when the next sound we write is heard
+            # 45 ms is the least the laptop needs (sound arrives in 20 ms pieces)
+            play_ms = max(45.0, AUDIO["delay_ms"]) if AUDIO["subs"] else 45.0
+            out.play(line.read(n, heard - play_ms))
 
 
 def _audio_thread(stop_evt, mode):
@@ -1020,8 +1246,8 @@ def _audio_thread(stop_evt, mode):
         except Exception:
             pass
 
-    def sink(chunk):
-        loop.call_soon_threadsafe(_fan_out, chunk)
+    def sink(pcm, stamp):
+        loop.call_soon_threadsafe(_fan_out, pcm, stamp)
     try:
         (run_router if mode == "router" else run_loopback)(stop_evt, sink)
     except Exception as e:
@@ -1039,9 +1265,16 @@ def _audio_thread(stop_evt, mode):
                 pass
 
 
-def _fan_out(chunk):
+def _fan_out(pcm, stamp):
+    plain = stamped = None
     for s in list(AUDIO["subs"]):
-        s.push_audio(chunk)
+        if getattr(s, "audio_ts", False):
+            # 3 = sound with the laptop time it was recorded (8 bytes), for exact sync
+            stamped = stamped or b"\x03" + struct.pack("<d", stamp) + pcm
+            s.push_audio(stamped)
+        else:
+            plain = plain or b"\x02" + pcm              # 2 = sound only (older tablet app)
+            s.push_audio(plain)
 
 
 async def _audio_failed(mode, reason):
@@ -1080,6 +1313,9 @@ def audio_subscribe(s):
 def audio_unsubscribe(s):
     AUDIO["subs"].discard(s)
     AUDIO["lat"].pop(s, None)
+    AUDIO["need"].pop(s, None)
+    if not AUDIO["subs"]:
+        AUDIO["D"] = 0
     _wake_sound()
     if not AUDIO["subs"]:
         emit("audio", on=False)
@@ -1091,7 +1327,8 @@ def sync_active():
 
 async def tell_tablets_sync():
     for s in list(AUDIO["subs"]):
-        await s.send_json({"type": "audio_state", "on": True, "sync": sync_active(), "rate": RATE, "channels": CH})
+        await s.send_json({"type": "audio_state", "on": True, "sync": sync_active(), "rate": RATE, "channels": CH,
+                           "d": AUDIO["D"] or None})
 
 
 async def sound_supervisor():
@@ -1141,6 +1378,8 @@ async def sound_supervisor():
                 AUDIO["stop"] = threading.Event()
                 threading.Thread(target=_audio_thread, args=(AUDIO["stop"], desired), daemon=True).start()
                 log("sound:", "sync router on" if desired == "router" else "sharing on")
+        if update_play_delay():
+            await tell_play_delay()
         AUDIO["delay_ms"] = target_delay_ms()
         if sync_active() != was_sync:
             was_sync = sync_active()
@@ -1158,8 +1397,10 @@ async def sound_supervisor():
                       else "Switching Windows sound to VB-Cable...")
         elif not AUDIO["subs"]:
             status = "Ready. On the tablet, tap \"Play on tablet too\"."
-        elif not AUDIO["lat"]:
+        elif not AUDIO["lat"] and not AUDIO["D"]:
             status = "Measuring the tablet's delay..."
+        elif AUDIO["D"] and _ts_subs():
+            status = f"Locked in sync: both play {AUDIO['D']} ms after the sound starts."
         else:
             status = f"In sync: laptop speakers wait {int(round(AUDIO['delay_ms'] / 10) * 10)} ms for the tablet."
         if status != last_status:
@@ -1412,6 +1653,10 @@ async def music_loop():
             was_on = False
         if msg and SESSIONS:
             for s in list(SESSIONS):
+                # the cover goes once per song to each tablet, before the song info that points to it
+                if msg.get("art") and getattr(s, "art_sent", None) != msg["art"] and ART["key"] == msg["art"]:
+                    await s.send_json({"type": "art", "key": msg["art"], "src": ART["data"]})
+                    s.art_sent = msg["art"]
                 await s.send_json(msg)
         await asyncio.sleep(1)
 

@@ -17,6 +17,8 @@ import android.webkit.WebViewClient;
 public class DockDream extends DreamService {
 
     private WebView web;
+    /** True while the screen saver shows Dock. Then the page rings alarms itself. */
+    static volatile boolean sRunning;
 
     @Override
     public void onAttachedToWindow() {
@@ -42,10 +44,12 @@ public class DockDream extends DreamService {
         web.addJavascriptInterface(new DreamBridge(), "DockNative");
         web.loadUrl("https://" + DockUtil.HOST + "/index.html");
         setContentView(web);
+        sRunning = true;
     }
 
     @Override
     public void onDetachedFromWindow() {
+        sRunning = false;
         if (web != null) {
             web.destroy();
             web = null;
@@ -57,6 +61,21 @@ public class DockDream extends DreamService {
     private class DreamBridge {
         @JavascriptInterface
         public boolean isDream() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public void setAlarms(String json) {
+            DockAlarms.schedule(DockDream.this, json);
+        }
+
+        @JavascriptInterface
+        public void stopNativeRing() {
+            DockAlarms.stopRing(DockDream.this);
+        }
+
+        @JavascriptInterface
+        public boolean isForeground() {
             return true;
         }
 

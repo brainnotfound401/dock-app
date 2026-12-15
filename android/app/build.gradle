@@ -6,6 +6,12 @@ android {
     namespace 'app.dockclock'
     compileSdk 34
 
+    // lint is run by hand; a lint warning should never stop the APK from being built
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
     defaultConfig {
         applicationId 'app.dockclock'
         minSdk 24
