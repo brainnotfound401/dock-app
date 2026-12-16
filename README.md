@@ -110,3 +110,10 @@ Wi-Fi gets worse and shrinks after 30 calm seconds. A slider in the app fine-tun
 The app switches the Windows output to VB-Cable when sync is turned on, and back to the real speakers when sync is
 turned off, when sync stops working (a recording error, or no sound from VB-Cable for 3 seconds), and when the app quits.
 If the app is killed while on VB-Cable, it switches back at the next start. No administrator rights are needed.
+
+## Website
+
+`site/index.html` is the product page: a scroll story through one day with Dock. `site/setup.html` is the full setup guide.
+The moving background is PatternWaves from React Bits (reactbits.dev), turned into plain JavaScript in `site/patternwaves.js`,
+using ogl (public domain) bundled as `site/vendor/ogl.mjs`. Check the React Bits licence before selling, and keep the credit in the footer.
+The screenshots in `site/img` are real Dock screens with made-up demo content (song, names, photos).
