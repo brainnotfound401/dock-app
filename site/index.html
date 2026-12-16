@@ -49,6 +49,7 @@
       <div class="btns">
         <a class="btn main" href="dock.apk" download>Tablet app (Android APK)</a>
         <a class="btn" href="DockCompanion.exe" download>Laptop app (Windows)</a>
+        <p id="build" style="width:100%;margin:6px 0 0;opacity:.7;font-size:14px"></p>
       </div>
       <p class="small">Tablet: Android 7.0 or newer. Laptop: Windows 10 or 11. Free.</p>
     </div>
@@ -106,5 +107,12 @@
 
   <footer>Dock. Advanced: a terminal version of the laptop app is <a href="companion.py">companion.py</a>. You can also open <a href="app/">Dock in a browser</a>.</footer>
 </div>
+<script>
+// shows which build these downloads are, to compare with Settings > Apps > Dock on the tablet
+fetch('version.txt', { cache: 'no-store' }).then((r) => r.ok ? r.text() : '').then((v) => {
+  v = (v || '').trim();
+  if (v) document.getElementById('build').textContent = 'Latest version: ' + v + ' (the tablet shows its version in Settings > Apps > Dock)';
+}).catch(() => {});
+</script>
 </body>
 </html>

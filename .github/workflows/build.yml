@@ -101,6 +101,7 @@ jobs:
           cp built/apk/app-release.apk public/dock.apk
           cp built/laptop-app/DockCompanion.exe public/DockCompanion.exe
           cp companion/companion.py public/companion.py
+          echo "1.${{ github.run_number }}" > public/version.txt
 
       - uses: actions/upload-pages-artifact@v3
         with:

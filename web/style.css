@@ -374,3 +374,8 @@ button.mrow2:active,label.mrow2:active{background:rgba(255,255,255,.1)}
 /* laptop pointer on the screen view */
 #scrCur{position:fixed;left:0;top:0;display:none;pointer-events:none;z-index:51;image-rendering:auto;will-change:transform}
 #scr{max-width:none;max-height:none}
+/* the page layers are see-through: only what is drawn on them takes taps, never the empty space,
+   so nothing invisible can ever sit over the top bar or anything else */
+#pager,#pager>.page{pointer-events:none}
+#pager>.page>*,#pageDots{pointer-events:auto}
+#top{z-index:30;pointer-events:auto}

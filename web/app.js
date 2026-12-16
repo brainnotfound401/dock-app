@@ -920,7 +920,7 @@ addrBox.onchange = () => {
   localStorage.setItem('wifiAddr', v); localStorage.removeItem('wifiId'); localStorage.setItem('wifiName', v);
   if (v) { link = 'wifi'; localStorage.setItem('link', 'wifi'); } connect();
 };
-$('#menuStatus').textContent = 'v1.13';
+$('#menuStatus').textContent = 'v1.14';
 $('#menuBtn').addEventListener('click', fillBtList);
 
 
