@@ -1,7 +1,7 @@
 (() => {
 'use strict';
-const $ = (s) => document.querySelector(s);
-const $$ = (s) => [...document.querySelectorAll(s)];
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
 /* ---------- icons ---------- */
 const ICONS = {
@@ -624,22 +624,145 @@ pollBattery(); setInterval(pollBattery, 20000);
 const TILE = [['rgba(61,220,132,.2)', '#6ff0a8'], ['rgba(255,122,107,.2)', '#ff9d90'], ['rgba(93,225,255,.2)', '#8fefff'], ['rgba(255,93,143,.2)', '#ff95b6'], ['rgba(255,184,107,.2)', '#ffcf99']];
 const esc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const ago = (t) => { const m = Math.max(0, Math.round((Date.now() - t) / 60000)); return m < 1 ? 'now' : m < 60 ? m + 'm' : Math.round(m / 60) + 'h'; };
+// Swipe a notification left to clear it (based on React Bits' SwipeRow): drag to show the Clear
+// button, or swipe most of the way across and let go to clear it at once. It clears on the tablet
+// or on the laptop too, wherever it came from.
+const SR = { A: 84, commitAt: 0.5, resist: 0.75, hyst: 10, flick: 110 };   // a narrow row: a half-row swipe clears
+const gone = new Map();            // cleared here: hidden until the tablet or laptop drops it (key -> time)
+const nkey = (n) => n.from === 'laptop' ? 'l:' + (n.id != null ? n.id : n.time + n.title) : 't:' + (n.key || n.time + n.title);
+let swipeBusy = 0;                 // rows being dragged or animating: don't redraw the list under a finger
+const rubber = (o, dim, c) => (o * dim * c) / (dim + c * Math.abs(o));
+function tween(from, to, ms, step, done) {
+  const t0 = performance.now();
+  (function f(now) {
+    const k = Math.min(1, (now - t0) / ms), e = 1 - Math.pow(1 - k, 3);
+    step(from + (to - from) * e);
+    if (k < 1) requestAnimationFrame(f); else if (done) done();
+  })(t0);
+}
+function clearNotif(n) {
+  gone.set(nkey(n), Date.now());
+  if (n.from === 'laptop') sendJSON({ type: 'notif_dismiss', id: n.id });
+  else if (window.DockNative && DockNative.dismissNotification && n.key) { try { DockNative.dismissNotification(n.key); } catch (e) {} }
+}
+let openRow = null;
+function makeRow(n) {
+  const c = TILE[(n.app || '?').charCodeAt(0) % TILE.length];
+  const row = document.createElement('div');
+  row.className = 'srow'; row.dataset.k = nkey(n);
+  row.setAttribute('role', 'group'); row.setAttribute('aria-label', (n.app || '') + ': ' + (n.title || ''));
+  row.innerHTML = `<div class="srow-clip"><div class="srow-rail"><div class="srow-block"><button class="srow-act" type="button" tabindex="-1">${svg('trash', 20)}<span>Clear</span></button></div></div>
+    <div class="srow-surface nrow"><div class="tile" style="background:${c[0]};color:${c[1]}">${esc((n.app || '?')[0].toUpperCase())}<i class="from">${svg(n.from === 'laptop' ? 'laptop' : 'tablet', 12)}</i></div><div class="nbody"><b>${esc(n.title || n.app)}</b><span>${esc(n.text)}</span></div><span class="ntime">${ago(n.time)}</span>
+    <button class="srow-key" type="button" aria-label="Clear this notification">${svg('trash', 14)}</button></div></div>`;
+  const surf = $('.srow-surface', row), rail = $('.srow-rail', row), block = $('.srow-block', row), act = $('.srow-act', row);
+  let ex = 0, spread = 0, g = null, state = 'idle';
+  const W = () => row.offsetWidth || 400, D = SR.A;
+  const commitPoint = () => Math.max(SR.commitAt * W(), D + SR.A / 2);
+  // how far the finger moved -> how far the row moves (a little resistance past the button, more past the end)
+  const map = (raw) => {
+    const w = W(), C = commitPoint(), knee = D + (C - D) / SR.resist;
+    if (raw < 0) return rubber(raw, w, SR.resist);
+    if (raw <= D) return raw;
+    return raw <= knee ? D + SR.resist * (raw - D) : C + rubber(raw - knee, w, SR.resist);
+  };
+  const inv = (e) => { const C = commitPoint(); if (e <= D) return e; return e <= C ? D + (e - D) / SR.resist : D + (C - D) / SR.resist + (e - C); };
+  function paint() {
+    surf.style.transform = `translateX(${-ex}px)`;
+    rail.style.transform = `translateX(${Math.max(0, D - ex)}px)`;
+    // past the clear point the red block leaps to fill everything you uncovered
+    block.style.transform = `translateX(${-spread * Math.max(0, ex - SR.A)}px)`;
+    rail.style.visibility = ex < 0.5 ? 'hidden' : 'visible';      // closed: nothing peeks out at the edge
+  }
+  function setSpread(on) {
+    const target = on ? 1 : 0;
+    if ((spread === 1 && on) || (spread === 0 && !on) || row._sp === target) return;
+    row._sp = target;
+    if (on && navigator.vibrate) try { navigator.vibrate(8); } catch (e) {}
+    tween(spread, target, 220, (v) => { spread = v; paint(); });
+  }
+  function settle(target) {
+    swipeBusy++;
+    tween(ex, target, 300, (v) => { ex = v; paint(); }, () => { swipeBusy--; });
+    if (target > 0) { if (openRow && openRow !== row) openRow._close(); openRow = row; } else if (openRow === row) openRow = null;
+  }
+  function commit() {
+    if (state !== 'idle') return;
+    state = 'gone'; swipeBusy++;
+    if (openRow === row) openRow = null;
+    setSpread(true);
+    tween(ex, W(), 260, (v) => { ex = v; paint(); }, () => {
+      row.classList.add('fold');                      // folds shut, then it is cleared
+      setTimeout(() => { clearNotif(n); swipeBusy--; row.remove(); pollNotifs(); }, 220);
+    });
+  }
+  row._close = () => settle(0);
+  surf.addEventListener('pointerdown', (e) => {
+    if (state !== 'idle' || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    g = { id: e.pointerId, x0: e.clientX, y0: e.clientY, grab: null, hist: [], start: ex };
+    try { surf.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  surf.addEventListener('pointermove', (e) => {
+    if (!g || g.id !== e.pointerId) return;
+    const dx = g.x0 - e.clientX, dy = e.clientY - g.y0;
+    if (g.grab === null) {
+      if (Math.abs(dx) < SR.hyst || Math.abs(dx) < Math.abs(dy)) return;
+      g.grab = true; swipeBusy++; row.dataset.dragging = '';
+      g.base = inv(g.start) - Math.sign(dx) * SR.hyst;
+    }
+    ex = map(g.base + dx);
+    g.hist.push([performance.now(), ex]); if (g.hist.length > 4) g.hist.shift();
+    setSpread(ex >= commitPoint());
+    paint();
+  });
+  const up = (e) => {
+    if (!g || g.id !== e.pointerId) return;
+    const was = g; g = null;
+    try { surf.releasePointerCapture(e.pointerId); } catch (err) {}
+    if (was.grab === null) { if (ex > 0) settle(0); return; }       // a tap on an open row closes it
+    swipeBusy--; delete row.dataset.dragging;
+    if (e.type === 'pointercancel') { setSpread(false); settle(ex >= D / 2 ? D : 0); return; }
+    if (ex >= commitPoint()) { commit(); return; }
+    const h = was.hist, v = h.length > 1 ? (h[h.length - 1][1] - h[0][1]) / Math.max(1, h[h.length - 1][0] - h[0][0]) * 1000 : 0;
+    setSpread(false);
+    settle(Math.abs(v) >= SR.flick ? (v > 0 ? D : 0) : ex > D / 2 ? D : 0);
+  };
+  surf.addEventListener('pointerup', up); surf.addEventListener('pointercancel', up);
+  act.addEventListener('click', commit);
+  $('.srow-key', row).addEventListener('click', (e) => { e.stopPropagation(); commit(); });   // keyboard: Tab to the row's clear button
+  paint();
+  return row;
+}
+document.addEventListener('pointerdown', (e) => { if (openRow && !e.target.closest('.srow')) openRow._close(); }, true);
+
 function pollNotifs() {
   const list = $('#nlist'), empty = $('#nEmpty'), badge = $('#nCount');
   let tab = [], msg = '';
   if (window.DockNative && DockNative.hasNotificationAccess()) {
     try { tab = JSON.parse(DockNative.getNotifications() || '[]'); } catch (e) {}
   }
-  const items = tab.map((n) => ({ ...n, from: 'tablet' })).concat(lapNotifs).sort((x, y) => (y.time || 0) - (x.time || 0));
+  let items = tab.map((n) => ({ ...n, from: 'tablet' })).concat(lapNotifs).sort((x, y) => (y.time || 0) - (x.time || 0));
+  // forget cleared ones once their source has dropped them too (or after 10 minutes)
+  const live = new Set(items.map(nkey));
+  for (const [k, t] of gone) if (!live.has(k) || Date.now() - t > 600000) gone.delete(k);
+  items = items.filter((n) => !gone.has(nkey(n)));
   if (!items.length) {
     if (!window.DockNative && !connected) msg = 'Laptop notifications show up here when the companion is running. Tablet ones need the Android app.';
     else if (window.DockNative && !DockNative.hasNotificationAccess()) msg = 'Allow notification access to see tablet notifications. Open the menu and choose Notification access.';
     else msg = 'No new notifications.';
   }
-  list.innerHTML = items.slice(0, 4).map((n) => {
-    const c = TILE[(n.app || '?').charCodeAt(0) % TILE.length];
-    return `<div class="nrow"><div class="tile" style="background:${c[0]};color:${c[1]}">${esc((n.app || '?')[0].toUpperCase())}<i class="from">${svg(n.from === 'laptop' ? 'laptop' : 'tablet', 12)}</i></div><div class="nbody"><b>${esc(n.title || n.app)}</b><span>${esc(n.text)}</span></div><span class="ntime">${ago(n.time)}</span></div>`;
-  }).join('');
+  if (!swipeBusy) {
+    // keep rows that are still there (so a half-open row stays put), add new ones, drop old ones
+    const want = items.slice(0, 4), keys = want.map(nkey);
+    const have = new Map([...list.children].map((el) => [el.dataset.k, el]));
+    [...have.keys()].forEach((k) => { if (!keys.includes(k)) { if (openRow === have.get(k)) openRow = null; have.get(k).remove(); } });
+    want.forEach((n, i) => {
+      const k = nkey(n);
+      let el = have.get(k);
+      if (!el) el = makeRow(n);
+      else $('.ntime', el).textContent = ago(n.time);
+      if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null);
+    });
+  }
   empty.innerHTML = msg ? `<div class="bell">${svg('bell', 26)}</div><span>${esc(msg)}</span>` : ''; empty.hidden = !msg;
   badge.hidden = !items.length; badge.textContent = items.length;
   $('#mNotifSub').textContent = !window.DockNative ? 'Android app only' : DockNative.hasNotificationAccess() ? 'Allowed' : 'Tap to allow in Android settings';
@@ -920,7 +1043,7 @@ addrBox.onchange = () => {
   localStorage.setItem('wifiAddr', v); localStorage.removeItem('wifiId'); localStorage.setItem('wifiName', v);
   if (v) { link = 'wifi'; localStorage.setItem('link', 'wifi'); } connect();
 };
-$('#menuStatus').textContent = 'v1.14';
+$('#menuStatus').textContent = 'v1.15';
 $('#menuBtn').addEventListener('click', fillBtList);
 
 

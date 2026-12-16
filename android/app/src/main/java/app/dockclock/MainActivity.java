@@ -288,7 +288,13 @@ public class MainActivity extends Activity {
             startActivity(i);
         }
 
-        /** JSON list: [{app,title,text,time}] newest first */
+        /** Swiped away in Dock: clear it on the tablet too. */
+        @JavascriptInterface
+        public boolean dismissNotification(String key) {
+            return NotifService.dismiss(key);
+        }
+
+        /** JSON list: [{app,title,text,time,key,clearable}] newest first */
         @JavascriptInterface
         public String getNotifications() {
             JSONArray out = new JSONArray();
@@ -315,6 +321,8 @@ public class MainActivity extends Activity {
                     o.put("title", title == null ? app : title.toString());
                     o.put("text", text == null ? "" : text.toString());
                     o.put("time", sbn.getPostTime());
+                    o.put("key", sbn.getKey());              // to clear it with a swipe
+                    o.put("clearable", sbn.isClearable());
                     out.put(o);
                 }
             } catch (Exception ignored) {

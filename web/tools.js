@@ -95,7 +95,7 @@ let drag = null, eatClick = false;
 stage.addEventListener('pointerdown', (e) => {
   lastTouch = Date.now();
   if (e.pointerType === 'mouse' && e.button !== 0) return;
-  if (e.target.closest('#menu,.sheet,#ring,input,select,textarea,#progBar,#top')) return;
+  if (e.target.closest('#menu,.sheet,#ring,input,select,textarea,#progBar,#top,.srow')) return;
   drag = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), on: false };
 });
 addEventListener('pointermove', (e) => {

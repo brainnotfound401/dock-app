@@ -751,6 +751,12 @@ async def win_notifications_reader():
               "Settings > Privacy & security > Notifications, then restart.")
         return None
 
+    def remove(nid):
+        """Swiped away on the tablet: remove it from Windows' notification centre too."""
+        lst.remove_notification(int(nid))
+
+    NOTIF["remove"] = remove
+
     async def read():
         out = []
         for n in await lst.get_notifications_async(NotificationKinds.TOAST):
@@ -769,7 +775,7 @@ async def win_notifications_reader():
                 t = int(n.creation_time.timestamp() * 1000)
             except Exception:
                 t = int(time.time() * 1000)
-            out.append({"app": app, "title": texts[0], "text": " ".join(texts[1:]), "time": t})
+            out.append({"app": app, "title": texts[0], "text": " ".join(texts[1:]), "time": t, "id": int(n.id)})
         out.sort(key=lambda x: -x["time"])
         return out[:10]
     return read
@@ -1072,6 +1078,14 @@ class WsSession(Session):
         if kind == "ack":
             if self.inflight._value < 2:
                 self.inflight.release()
+        elif kind == "notif_dismiss" and self.authed:
+            try:
+                if NOTIF["remove"]:
+                    NOTIF["remove"](data.get("id"))
+            except Exception as e:
+                log("could not clear notification:", e)
+            if NOTIF["wake"]:
+                NOTIF["wake"].set()
         elif kind == "ping":
             await self.send_json({"type": "pong", "t": data.get("t"), "lt": lclock_ms()})
         elif kind == "audio_need" and self.authed:
@@ -1992,6 +2006,9 @@ def ensure_notifications():
     LOOP.call_soon_threadsafe(lambda: asyncio.ensure_future(notif_loop()))
 
 
+NOTIF = {"remove": None, "wake": None}
+
+
 async def notif_loop():
     try:
         read = await win_notifications_reader()
@@ -2016,7 +2033,11 @@ async def notif_loop():
                 await broadcast({"type": "notifications", "list": items})
         except Exception as e:
             log("notifications read failed:", e)
-        await asyncio.sleep(3)
+        NOTIF["wake"] = asyncio.Event()
+        try:
+            await asyncio.wait_for(NOTIF["wake"].wait(), 3)   # a swipe on the tablet reads again at once
+        except asyncio.TimeoutError:
+            pass
 
 
 # ---------------------------------------------------------------- pairing by "Allow" on the laptop

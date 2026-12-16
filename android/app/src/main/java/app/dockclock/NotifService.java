@@ -22,6 +22,18 @@ public class NotifService extends NotificationListenerService {
         instance = null;
     }
 
+    /** Clears one notification, like swiping it away in Android's own panel. */
+    static boolean dismiss(String key) {
+        NotifService s = instance;
+        if (s == null || key == null) return false;
+        try {
+            s.cancelNotification(key);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     static StatusBarNotification[] active() {
         NotifService s = instance;
         if (s == null) return new StatusBarNotification[0];
