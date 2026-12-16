@@ -178,6 +178,7 @@ function handleMsg(d) {
   else if (d.type === 'audio_state') { onAudioState(d); }
   else if (d.type === 'pong') { const r = performance.now() - d.t; if (r >= 0 && r < 2000) rtt = rtt ? rtt * 0.8 + r * 0.2 : r; }
   else if (d.type === 'extend_setup') { setupStatus(d.state); if (d.state === 'declined') askedExtend = false; }
+  else if (d.type === 'cur' || d.type === 'cur_img') onCursor(d);
   else if (d.type === 'screen_off') { $('#scrInfo').textContent = d.reason || 'Screen sharing is off on the laptop'; }
 }
 function hello() { sendRaw({ type: 'hello', token: localStorage.getItem('pairToken') || null, name: myName() }); }
@@ -199,6 +200,7 @@ function connect() {
     if (typeof m.data !== 'string') {              // 1 = screen picture, 2 = laptop sound
       const kind = new Uint8Array(m.data, 0, 1)[0];
       if (kind === 1) onFrame(new Blob([new Uint8Array(m.data, 1)], { type: 'image/jpeg' }));
+      else if (kind === 4) onFrame(m.data);          // 4 = only the parts of the screen that changed
       else if (kind === 2) onAudio(m.data);
       return;
     }
@@ -650,29 +652,87 @@ pollNotifs();
 let mons = [], viewOn = false, curMon = 0, idleT = null, frames = 0, fps = 0, fpsT = Date.now(), sharp = localStorage.getItem('sharp') === '1';
 const view = $('#screenView'), cv = $('#scr'), cx = cv.getContext('2d');
 let busy = false;
-// Draw pictures as they come. If one arrives while the last is still being drawn, keep only the
-// newest (and tell the laptop right away), so the screen never falls behind.
-let pending = null;
-async function onFrame(blob) {
+// Pictures are drawn in order. A whole picture makes everything before it useless, so those are
+// skipped (and acknowledged at once); parts are never skipped, or the screen would show gaps.
+let queue = [];
+function isWhole(d) {
+  if (d instanceof Blob) return true;
+  const v = new DataView(d), n = v.getUint16(5, true);
+  return n === 1 && v.getUint16(7, true) === 0 && v.getUint16(9, true) === 0 && v.getUint32(11, true) + 15 === d.byteLength
+    && cv.width === v.getUint16(1, true);
+}
+async function drawParts(buf) {
+  const v = new DataView(buf), W = v.getUint16(1, true), H = v.getUint16(3, true), n = v.getUint16(5, true);
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; fitScreen(); }
+  let off = 7;
+  const jobs = [];
+  for (let i = 0; i < n; i++) {
+    const x = v.getUint16(off, true), y = v.getUint16(off + 2, true), len = v.getUint32(off + 4, true);
+    off += 8;
+    jobs.push(createImageBitmap(new Blob([new Uint8Array(buf, off, len)], { type: 'image/jpeg' })).then((b) => ({ b, x, y })));
+    off += len;
+  }
+  for (const { b, x, y } of await Promise.all(jobs)) { cx.drawImage(b, x, y); b.close(); }
+}
+async function onFrame(data) {
   if (!viewOn) { sendJSON({ type: 'ack' }); return; }
-  if (busy) { if (pending) sendJSON({ type: 'ack' }); pending = blob; return; }
+  queue.push(data);
+  if (busy) return;
   busy = true;
-  try {
-    const bmp = await createImageBitmap(blob);
-    if (cv.width !== bmp.width || cv.height !== bmp.height) { cv.width = bmp.width; cv.height = bmp.height; }
-    cx.drawImage(bmp, 0, 0); bmp.close();
-    frames++;
-    const now = Date.now();
-    if (now - fpsT > 1000) { fps = Math.round(frames * 1000 / (now - fpsT)); frames = 0; fpsT = now; }
-    $('#scrInfo').textContent = 'Live · ' + cv.width + 'x' + cv.height + ' · ' + fps + ' fps';
-  } catch (e) {}
+  while (queue.length) {
+    let k = queue.length - 1;
+    while (k > 0 && !isWhole(queue[k])) k--;           // newest whole picture, if any
+    for (let i = 0; i < k; i++) sendJSON({ type: 'ack' });
+    const item = queue[k]; queue = queue.slice(k + 1);
+    try {
+      if (item instanceof Blob) {
+        const bmp = await createImageBitmap(item);
+        if (cv.width !== bmp.width || cv.height !== bmp.height) { cv.width = bmp.width; cv.height = bmp.height; fitScreen(); }
+        cx.drawImage(bmp, 0, 0); bmp.close();
+      } else await drawParts(item);
+      frames++;
+      const now = Date.now();
+      if (now - fpsT > 1000) { fps = Math.round(frames * 1000 / (now - fpsT)); frames = 0; fpsT = now; }
+      $('#scrInfo').textContent = 'Live · ' + cv.width + 'x' + cv.height + ' · ' + fps + ' updates/s';
+    } catch (e) {}
+    sendJSON({ type: 'ack' });
+  }
   busy = false;
-  sendJSON({ type: 'ack' });
-  if (pending) { const next = pending; pending = null; onFrame(next); }
+}
+// show the laptop screen as big as fits, keeping its shape
+function fitScreen() {
+  if (!cv.width) return;
+  const k = Math.min(innerWidth / cv.width, innerHeight / cv.height);
+  cv.style.width = Math.floor(cv.width * k) + 'px'; cv.style.height = Math.floor(cv.height * k) + 'px';
+  paintCur();
+}
+addEventListener('resize', fitScreen);
+
+// the laptop's own mouse pointer, drawn on top (same picture and size as on the laptop)
+const curEl = $('#scrCur');
+let cur = { x: 0, y: 0, v: false, mw: 0, mh: 0, hx: 0, hy: 0, w: 32, h: 32 };
+function paintCur() {
+  if (!viewOn || !cur.mw || !cur.v || !curEl.src) { curEl.style.display = 'none'; return; }
+  const r = cv.getBoundingClientRect(), k = r.width / cur.mw;
+  curEl.style.display = 'block';
+  curEl.style.width = cur.w * k + 'px'; curEl.style.height = cur.h * k + 'px';
+  curEl.style.transform = `translate(${r.left + (cur.x - cur.hx) * k}px, ${r.top + (cur.y - cur.hy) * k}px)`;
+}
+// a finger or tablet mouse moves the pointer: show it there at once, the laptop confirms a moment later
+let curLocalUntil = 0;
+function curLocal(n) { if (!cur.mw) return; cur.x = n.x * cur.mw; cur.y = n.y * cur.mh; cur.v = true; curLocalUntil = Date.now() + 150; paintCur(); }
+function onCursor(d) {
+  if (d.type === 'cur_img') { curEl.src = d.src; Object.assign(cur, { hx: d.hx, hy: d.hy, w: d.w, h: d.h }); }
+  else {
+    cur.mw = d.mw; cur.mh = d.mh; cur.v = d.v;
+    if (Date.now() > curLocalUntil) { cur.x = d.x; cur.y = d.y; }
+  }
+  paintCur();
 }
 function startStream() {
   const full = Math.round(Math.max(innerWidth, innerHeight) * (devicePixelRatio || 1));
-  sendJSON({ type: 'screen', on: true, monitor: curMon, width: sharp ? Math.min(2560, full) : Math.min(1280, full), quality: sharp ? 80 : 60, fps: sharp ? 30 : 60 });
+  queue.forEach(() => sendJSON({ type: 'ack' })); queue = []; cur.mw = 0; paintCur();
+  sendJSON({ type: 'screen', on: true, monitor: curMon, width: sharp ? Math.min(2560, full) : Math.min(1280, full), quality: sharp ? 80 : 60, fps: sharp ? 30 : 60, parts: true, cursor: true });
   $('#qSmooth').classList.toggle('on', !sharp); $('#qSharp').classList.toggle('on', sharp);
 }
 function paintMons() {
@@ -731,7 +791,7 @@ $('#vExt').onclick = () => { viewMode = 'extend'; applyView(); };
 $('#vMir').onclick = () => { viewMode = 'mirror'; applyView(); };
 $('#noteMirror').onclick = () => { viewMode = 'mirror'; applyView(); };
 $('#noteBack').onclick = () => { $('#scrNote').hidden = true; closeView(); };
-function closeView() { viewOn = false; view.hidden = true; $('#scrNote').hidden = true; askedExtend = false; paintBg(); updateLowLatency(); sendJSON({ type: 'screen', on: false }); }
+function closeView() { viewOn = false; curEl.style.display = 'none'; view.hidden = true; $('#scrNote').hidden = true; askedExtend = false; paintBg(); updateLowLatency(); sendJSON({ type: 'screen', on: false }); }
 function wake() { $('#scrBar').classList.remove('idle'); clearTimeout(idleT); idleT = setTimeout(() => $('#scrBar').classList.add('idle'), 4000); }
 $('#mExt').onclick = () => openView(true);
 $('#extBtn').onclick = (e) => { e.stopPropagation(); openView(true); };
@@ -754,7 +814,8 @@ cv.addEventListener('wheel', (e) => { if (!touchOn()) return; e.preventDefault()
 cv.addEventListener('pointermove', (e) => {
   if (e.pointerType !== 'mouse' || e.buttons || !touchOn()) return;
   const t = Date.now(); if (t - hoverT < 30) return; hoverT = t;
-  sendJSON({ type: 'touch', kind: 'hover', monitor: curMon, ...norm(e) });
+  const n = norm(e); curLocal(n);
+  sendJSON({ type: 'touch', kind: 'hover', monitor: curMon, ...n });
 });
 cv.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'mouse' && e.button === 2 && touchOn()) { e.stopImmediatePropagation(); sendJSON({ type: 'touch', kind: 'right', monitor: curMon, ...norm(e) }); }
@@ -770,7 +831,7 @@ cv.addEventListener('pointerdown', (e) => {
     return;
   }
   if (fingers.size > 2) return;
-  moved = false; start = { x: e.clientX, y: e.clientY, n: norm(e) };
+  moved = false; start = { x: e.clientX, y: e.clientY, n: norm(e) }; curLocal(start.n);
   sendJSON({ type: 'touch', kind: 'move', monitor: curMon, ...start.n });
   holdT = setTimeout(() => { if (!moved && fingers.size === 1) { sendJSON({ type: 'touch', kind: 'right', monitor: curMon, ...start.n }); start = null; } }, 600);
 });
@@ -789,7 +850,8 @@ cv.addEventListener('pointermove', (e) => {
     sendJSON({ type: 'touch', kind: 'down', monitor: curMon, ...start.n }); dragging = true;
   }
   const t = Date.now();
-  if (dragging && t - lastMove > 25) { lastMove = t; sendJSON({ type: 'touch', kind: 'move', monitor: curMon, ...norm(e) }); }
+  if (dragging) curLocal(norm(e));
+  if (dragging && t - lastMove > 16) { lastMove = t; sendJSON({ type: 'touch', kind: 'move', monitor: curMon, ...norm(e) }); }
 });
 const up = (e) => {
   if (!fingers.has(e.pointerId)) return;
@@ -858,7 +920,7 @@ addrBox.onchange = () => {
   localStorage.setItem('wifiAddr', v); localStorage.removeItem('wifiId'); localStorage.setItem('wifiName', v);
   if (v) { link = 'wifi'; localStorage.setItem('link', 'wifi'); } connect();
 };
-$('#menuStatus').textContent = 'v1.11';
+$('#menuStatus').textContent = 'v1.13';
 $('#menuBtn').addEventListener('click', fillBtList);
 
 

@@ -369,3 +369,8 @@ button.mrow2:active,label.mrow2:active{background:rgba(255,255,255,.1)}
 #cinfo #stats>span{flex:none}
 #cinfo #datel{letter-spacing:1.5px}
 #cinfo #stats{gap:9px}
+#top{z-index:5}
+
+/* laptop pointer on the screen view */
+#scrCur{position:fixed;left:0;top:0;display:none;pointer-events:none;z-index:51;image-rendering:auto;will-change:transform}
+#scr{max-width:none;max-height:none}

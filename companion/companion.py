@@ -329,6 +329,169 @@ def draw_cursor(img, mon, scale=1.0):
     d.polygon(pts, fill=(255, 255, 255), outline=(0, 0, 0))
 
 
+class CursorSource:
+    """The laptop's real mouse pointer: where it is, and what it looks like (the same picture and
+    size Windows shows: arrow, text bar, hand, resize arrows...). The tablet draws it on top of
+    the screen picture, so it moves smoothly on its own and never has to wait for a new frame."""
+
+    def __init__(self):
+        self.cache = {}            # (cursor handle, size) -> message with the picture
+        self.ok = False
+        self.base = 32
+        if not WINDOWS:
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes as W
+            self.ct, self.W = ctypes, W
+
+            class CURSORINFO(ctypes.Structure):
+                _fields_ = [("cbSize", W.DWORD), ("flags", W.DWORD), ("hCursor", ctypes.c_void_p), ("pt", W.POINT)]
+
+            class ICONINFO(ctypes.Structure):
+                _fields_ = [("fIcon", W.BOOL), ("xHotspot", W.DWORD), ("yHotspot", W.DWORD),
+                            ("hbmMask", ctypes.c_void_p), ("hbmColor", ctypes.c_void_p)]
+
+            class BITMAP(ctypes.Structure):
+                _fields_ = [("bmType", W.LONG), ("bmWidth", W.LONG), ("bmHeight", W.LONG), ("bmWidthBytes", W.LONG),
+                            ("bmPlanes", W.WORD), ("bmBitsPixel", W.WORD), ("bmBits", ctypes.c_void_p)]
+
+            class BMIH(ctypes.Structure):
+                _fields_ = [("biSize", W.DWORD), ("biWidth", W.LONG), ("biHeight", W.LONG), ("biPlanes", W.WORD),
+                            ("biBitCount", W.WORD), ("biCompression", W.DWORD), ("biSizeImage", W.DWORD),
+                            ("biXPelsPerMeter", W.LONG), ("biYPelsPerMeter", W.LONG), ("biClrUsed", W.DWORD),
+                            ("biClrImportant", W.DWORD)]
+            self.CURSORINFO, self.ICONINFO, self.BITMAP, self.BMIH = CURSORINFO, ICONINFO, BITMAP, BMIH
+            u, g = ctypes.windll.user32, ctypes.windll.gdi32
+            self.u, self.g = u, g
+            vp = ctypes.c_void_p
+            u.GetCursorInfo.argtypes = [ctypes.POINTER(CURSORINFO)]
+            u.GetIconInfo.argtypes = [vp, ctypes.POINTER(ICONINFO)]
+            u.GetDC.argtypes = [vp]; u.GetDC.restype = vp
+            u.ReleaseDC.argtypes = [vp, vp]
+            u.DrawIconEx.argtypes = [vp, ctypes.c_int, ctypes.c_int, vp, ctypes.c_int, ctypes.c_int, ctypes.c_uint, vp, ctypes.c_uint]
+            u.MonitorFromPoint.argtypes = [W.POINT, W.DWORD]; u.MonitorFromPoint.restype = vp
+            g.CreateCompatibleDC.argtypes = [vp]; g.CreateCompatibleDC.restype = vp
+            g.CreateDIBSection.argtypes = [vp, vp, ctypes.c_uint, ctypes.POINTER(vp), vp, W.DWORD]; g.CreateDIBSection.restype = vp
+            g.SelectObject.argtypes = [vp, vp]; g.SelectObject.restype = vp
+            g.DeleteObject.argtypes = [vp]; g.DeleteDC.argtypes = [vp]
+            g.GetObjectW.argtypes = [vp, ctypes.c_int, vp]
+            try:
+                self.shcore = ctypes.windll.shcore
+                self.shcore.GetDpiForMonitor.argtypes = [vp, ctypes.c_int, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)]
+            except Exception:
+                self.shcore = None
+            try:                                   # Settings > Accessibility > Mouse pointer size
+                import winreg
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Cursors") as k:
+                    self.base = int(winreg.QueryValueEx(k, "CursorBaseSize")[0]) or 32
+            except Exception:
+                self.base = 32
+            self.ok = True
+        except Exception as e:
+            log("pointer picture not available, using a plain arrow:", e)
+
+    def state(self):
+        """(x, y, visible, handle) in screen pixels, or None."""
+        if self.ok:
+            ci = self.CURSORINFO()
+            ci.cbSize = self.ct.sizeof(ci)
+            if self.u.GetCursorInfo(self.ct.byref(ci)):
+                return ci.pt.x, ci.pt.y, bool(ci.flags & 1), ci.hCursor or 0
+        pos = mouse_pos()
+        return (int(pos[0]), int(pos[1]), True, 0) if pos else None
+
+    def _dpi(self, x, y):
+        try:
+            hm = self.u.MonitorFromPoint(self.W.POINT(x, y), 2)
+            dx, dy = self.ct.c_uint(), self.ct.c_uint()
+            if self.shcore and self.shcore.GetDpiForMonitor(hm, 0, self.ct.byref(dx), self.ct.byref(dy)) == 0:
+                return dx.value
+        except Exception:
+            pass
+        return 96
+
+    def picture(self, handle, x, y):
+        """The pointer picture as a message for the tablet (cached per pointer shape)."""
+        size = max(16, round(self.base * self._dpi(x, y) / 96)) if self.ok else 32
+        key = (handle, size)
+        if key not in self.cache:
+            try:
+                msg = self._draw(handle, size) if (self.ok and handle) else None
+            except Exception as e:
+                log("pointer picture:", e)
+                msg = None
+            self.cache[key] = msg or self._arrow(size)
+            if len(self.cache) > 40:
+                self.cache.pop(next(iter(self.cache)))
+        return self.cache[key]
+
+    def _draw(self, handle, size):
+        ct, u, g = self.ct, self.u, self.g
+        ii = self.ICONINFO()
+        if not u.GetIconInfo(handle, ct.byref(ii)):
+            return None
+        try:
+            bm = self.BITMAP()
+            g.GetObjectW(ii.hbmMask, ct.sizeof(bm), ct.byref(bm))
+            native = bm.bmWidth or 32                      # hotspot is given in the cursor's own pixels
+            k = size / native
+            hx, hy = ii.xHotspot * k, ii.yHotspot * k
+        finally:
+            if ii.hbmMask:
+                g.DeleteObject(ii.hbmMask)
+            if ii.hbmColor:
+                g.DeleteObject(ii.hbmColor)
+        screen = u.GetDC(None)
+        dc = g.CreateCompatibleDC(screen)
+        bi = self.BMIH(ct.sizeof(self.BMIH), size, -size, 1, 32, 0, 0, 0, 0, 0, 0)
+        bits = ct.c_void_p()
+        dib = g.CreateDIBSection(dc, ct.byref(bi), 0, ct.byref(bits), None, 0)
+        old = g.SelectObject(dc, dib)
+        try:
+            n = size * size * 4
+            shots = []
+            for bg in (0x00, 0xFF):                    # draw on black and on white to find see-through parts
+                ct.memset(bits, bg, n)
+                u.DrawIconEx(dc, 0, 0, handle, size, size, 0, None, 3)
+                g.GdiFlush()
+                shots.append(np.frombuffer(ct.string_at(bits, n), np.uint8).reshape(size, size, 4)[:, :, :3].astype(np.int16))
+        finally:
+            g.SelectObject(dc, old); g.DeleteObject(dib); g.DeleteDC(dc); u.ReleaseDC(None, screen)
+        black, white = shots
+        alpha = np.clip(255 - (white - black).max(axis=2), 0, 255)
+        color = np.where(alpha[..., None] > 0, np.clip(black * 255 // np.maximum(alpha, 1)[..., None], 0, 255), 0)
+        rgba = np.dstack([color[..., ::-1], alpha]).astype(np.uint8)      # BGR -> RGB, plus see-through
+        return self._msg(Image.fromarray(rgba, "RGBA"), hx, hy, size)
+
+    def _arrow(self, size):
+        """A Windows-style arrow, for when the real pointer picture can't be read."""
+        from PIL import ImageDraw
+        k = size / 32
+        pts = [(1, 1), (1, 20), (6, 15), (9.5, 22.5), (12, 21.5), (8.6, 14.2), (15, 14.2)]
+        im = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        ImageDraw.Draw(im).polygon([(x * k, y * k) for x, y in pts], fill=(255, 255, 255, 255), outline=(0, 0, 0, 255))
+        return self._msg(im, 1 * k, 1 * k, size)
+
+    @staticmethod
+    def _msg(im, hx, hy, size):
+        import base64
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        return {"type": "cur_img", "src": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(),
+                "hx": round(hx, 1), "hy": round(hy, 1), "w": size, "h": size}
+
+
+CURSOR_SRC = None
+
+
+def cursor_source():
+    global CURSOR_SRC
+    if CURSOR_SRC is None:
+        CURSOR_SRC = CursorSource()
+    return CURSOR_SRC
+
+
 # Fast screen capture on Windows: Desktop Duplication (dxcam) is several times faster than the
 # older GDI method that mss uses, and it tells us when nothing changed so no frame is sent.
 try:
@@ -366,12 +529,18 @@ def _dx_camera(index, mon):
 
 
 class Grabber:
-    """Captures one screen, adds the mouse pointer, shrinks it and makes a JPEG."""
+    """Captures one screen, shrinks it and makes JPEGs. Only the parts that changed are sent
+    (typing or a moving pointer changes a tiny area), and while nothing changes one sharper
+    picture is sent so text looks crisp."""
+    TILE = 32
 
     def __init__(self):
         self.sct = MSS()
-        self.last = None          # last captured picture (BGRA bytes + size), reused when nothing changed
-        self.last_key = None
+        self.prev = None          # what the tablet shows now (after shrinking), to find changes
+        self.img = None           # latest shrunk picture
+        self.key = None
+        self.changed_at = 0.0
+        self.sharp_sent = True
         self.last_mouse = None
 
     def close(self):
@@ -380,33 +549,117 @@ class Grabber:
         except Exception:
             pass
 
-    def jpeg(self, index, width, quality):
+    def monitor(self, index):
         mons = self.sct.monitors
-        mon = mons[index] if index < len(mons) else mons[1]
-        key = (index, width, quality)
+        return mons[index] if index < len(mons) else mons[1]
+
+    def _capture(self, index, mon):
         cam = _dx_camera(index, mon)
-        raw = None
         if cam is not None:
             frame = cam.grab()                       # None means the screen did not change
-            if frame is not None:
-                raw = (frame.tobytes(), (frame.shape[1], frame.shape[0]))
+            return None if frame is None else Image.frombuffer("RGB", (frame.shape[1], frame.shape[0]), frame, "raw", "BGRX", 0, 1)
+        shot = self.sct.grab(mon)
+        return Image.frombuffer("RGB", shot.size, shot.bgra, "raw", "BGRX", 0, 1)
+
+    def frame(self, index, width, quality, draw_cur=False):
+        """Bytes to send (4 = changed parts), or None when nothing changed."""
+        mon = self.monitor(index)
+        key = (index, width, quality, draw_cur)
+        img = self._capture(index, mon)
+        mouse = mouse_pos() if draw_cur else None
+        if img is None and (self.img is None or key != self.key):
+            shot = self.sct.grab(mon)               # just started or settings changed: one full capture
+            img = Image.frombuffer("RGB", shot.size, shot.bgra, "raw", "BGRX", 0, 1)
+        if img is None and not (draw_cur and mouse != self.last_mouse):
+            return self._sharpen(quality)            # nothing changed (a moved pointer redraws the last picture)
+        if img is not None:
+            if img.width > width:
+                img = img.resize((width, int(img.height * width / img.width)), Image.BILINEAR, reducing_gap=2.0)
+            self.raw_img = img
+        base = self.raw_img
+        if draw_cur:                                 # older tablet app: pointer drawn into the picture
+            base = base.copy()
+            draw_cursor(base, mon, base.width / mon["width"])
+        self.last_mouse = mouse
+        cur = np.asarray(base)
+        full = self.prev is None or self.prev.shape != cur.shape or key != self.key
+        self.key = key
+        rects = [(0, 0, cur.shape[1], cur.shape[0])] if full else self._changed(cur)
+        if not rects:
+            return self._sharpen(quality)
+        self.prev, self.img = cur, base
+        self.changed_at, self.sharp_sent = time.time(), False
+        return self._pack(base, rects, quality)
+
+    def _changed(self, cur):
+        """Rectangles that changed, in rows of tiles, merged where they touch."""
+        T = self.TILE
+        h, w = cur.shape[:2]
+        th, tw = -(-h // T), -(-w // T)
+        # compare as 8-byte numbers (fast), then see which 32 x 32 tiles have any change
+        a8, b8 = cur.reshape(-1), self.prev.reshape(-1)
+        if np.array_equal(a8, b8):
+            return []
+        if w % T == 0 and cur.flags.c_contiguous and self.prev.flags.c_contiguous:
+            # a tile row is T * 3 bytes = 12 numbers of 8 bytes: compare those, 8 times less work
+            d = cur.reshape(h, w * 3).view(np.uint64) != self.prev.reshape(h, w * 3).view(np.uint64)
+            if h % T:
+                d = np.vstack([d, np.zeros((th * T - h, d.shape[1]), bool)])
+            tiles = d.reshape(th, T, tw, T * 3 // 8).any(axis=(1, 3))
         else:
-            shot = self.sct.grab(mon)
-            raw = (shot.bgra, shot.size)
-        mouse = mouse_pos()
-        if raw is None:
-            if self.last is None or (mouse == self.last_mouse and key == self.last_key):
-                return None                          # nothing new to send
-            raw = self.last
-        self.last, self.last_key, self.last_mouse = raw, key, mouse
-        img = Image.frombuffer("RGB", raw[1], raw[0], "raw", "BGRX", 0, 1)
+            d = (cur != self.prev).any(axis=2)
+            pad = np.zeros((th * T, tw * T), bool)
+            pad[:h, :w] = d
+            tiles = pad.reshape(th, T, tw, T).any(axis=(1, 3))
+        rects = []
+        for r in range(th):
+            cols = np.flatnonzero(tiles[r])
+            if not cols.size:
+                continue
+            x0, x1 = int(cols[0]) * T, min(w, (int(cols[-1]) + 1) * T)
+            y0, y1 = r * T, min(h, (r + 1) * T)
+            if rects and rects[-1][3] == y0 and rects[-1][0] < x1 and x0 < rects[-1][2]:
+                a = rects[-1]                        # touches the row above: grow that rectangle
+                rects[-1] = (min(a[0], x0), a[1], max(a[2], x1), y1)
+            else:
+                rects.append((x0, y0, x1, y1))
+        area = sum((r[2] - r[0]) * (r[3] - r[1]) for r in rects)
+        if len(rects) > 12 or area > 0.6 * w * h:    # lots changed: one full picture is cheaper
+            return [(0, 0, w, h)]
+        return rects
+
+    def _sharpen(self, quality):
+        """Nothing changed for a moment: send one sharper picture of the whole screen."""
+        if self.sharp_sent or self.img is None or time.time() - self.changed_at < 0.35 or quality >= 85:
+            return None
+        self.sharp_sent = True
+        return self._pack(self.img, [(0, 0, self.img.width, self.img.height)], min(90, quality + 25))
+
+    @staticmethod
+    def _pack(img, rects, quality):
+        # 4, screen width, height, number of parts, then for each: x, y, length, JPEG
+        out = [b"\x04", struct.pack("<HHH", img.width, img.height, len(rects))]
+        for x0, y0, x1, y1 in rects:
+            buf = io.BytesIO()
+            img.crop((x0, y0, x1, y1)).save(buf, "JPEG", quality=quality)
+            data = buf.getvalue()
+            out.append(struct.pack("<HHI", x0, y0, len(data)))
+            out.append(data)
+        return b"".join(out)
+
+    def jpeg(self, index, width, quality):
+        """One whole picture as a plain JPEG (older tablet apps, terminal tools)."""
+        mon = self.monitor(index)
+        img = self._capture(index, mon)
+        if img is None:
+            img = getattr(self, "raw_img", None)
+            if img is None:
+                return None
         if img.width > width:
             img = img.resize((width, int(img.height * width / img.width)), Image.BILINEAR, reducing_gap=2.0)
-            scale = width / raw[1][0]
         else:
             img = img.copy()
-            scale = 1.0
-        draw_cursor(img, mon, scale)
+        draw_cursor(img, mon, img.width / mon["width"])
         buf = io.BytesIO()
         img.save(buf, "JPEG", quality=quality)
         return buf.getvalue()
@@ -697,6 +950,7 @@ class WsSession(Session):
         ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)   # Windows capture must stay on one thread
         loop = asyncio.get_running_loop()
         grabber = await loop.run_in_executor(ex, Grabber)
+        ptr = asyncio.ensure_future(self.pointer_loop())
         try:
             while True:
                 if not (screen["on"] and self.authed and CONFIG["screen"]):
@@ -709,12 +963,20 @@ class WsSession(Session):
                     continue
                 t0 = time.time()
                 try:
-                    data = await loop.run_in_executor(ex, grabber.jpeg, screen["monitor"], screen["width"], screen["quality"])
+                    if screen.pop("fresh", False):
+                        grabber.prev = None                # the tablet starts over: send it everything
+                    if screen.get("parts"):
+                        # new tablet app: only changed parts; the pointer is sent on its own
+                        data = await loop.run_in_executor(ex, grabber.frame, screen["monitor"], screen["width"],
+                                                          screen["quality"], not screen.get("cursor"))
+                    else:
+                        data = await loop.run_in_executor(ex, grabber.jpeg, screen["monitor"], screen["width"], screen["quality"])
+                        data = data and b"\x01" + data    # 1 = whole screen picture
                     if data is None:                       # nothing changed on screen
                         self.inflight.release()
-                        await asyncio.sleep(1.0 / 60)
+                        await asyncio.sleep(1.0 / 120)
                         continue
-                    await self.ws.send(b"\x01" + data)    # 1 = screen picture
+                    await self.ws.send(data)
                 except websockets.ConnectionClosed:
                     return
                 except Exception as e:
@@ -723,10 +985,45 @@ class WsSession(Session):
                     await asyncio.sleep(1)
                 await asyncio.sleep(max(0.0, 1.0 / screen["fps"] - (time.time() - t0)))
         finally:
+            ptr.cancel()
             try:
                 await loop.run_in_executor(ex, grabber.close)
             finally:
                 ex.shutdown(wait=False)
+
+    async def pointer_loop(self):
+        """Sends where the laptop's pointer is (up to 120 times a second, only when it moves) and its
+        picture when its shape changes. The tablet draws it on top of the screen picture."""
+        src = cursor_source()
+        mons = None
+        last, last_pic = None, None
+        while True:
+            sc = self.screen
+            if not (sc["on"] and sc.get("cursor") and self.authed and CONFIG["screen"]):
+                last, last_pic, mons = None, None, None
+                await asyncio.sleep(0.1)
+                continue
+            try:
+                if mons is None:
+                    mons = list_monitors()
+                st = src.state()
+                if st:
+                    x, y, vis, handle = st
+                    m = mons[sc["monitor"]] if sc["monitor"] < len(mons) else mons[1]
+                    pic = src.picture(handle, x, y)
+                    if pic is not last_pic:
+                        await self.send_json(pic)
+                        last_pic = pic
+                    now = (x - m["left"], y - m["top"], vis)
+                    if now != last:
+                        await self.send_json({"type": "cur", "x": now[0], "y": now[1], "v": vis, "mw": m["w"], "mh": m["h"]})
+                        last = now
+            except websockets.ConnectionClosed:
+                return
+            except Exception as e:
+                log("pointer:", e)
+                await asyncio.sleep(1)
+            await asyncio.sleep(1 / 120)
 
     async def pump_audio(self):
         while True:
@@ -800,6 +1097,9 @@ class WsSession(Session):
             for k in ("monitor", "width", "quality", "fps"):
                 if k in data:
                     sc[k] = int(data[k]) if k == "monitor" else max(1, int(data[k]))
+            sc["parts"] = bool(data.get("parts"))        # new tablet app: changed parts only
+            sc["fresh"] = True                           # start with one whole picture
+            sc["cursor"] = bool(data.get("cursor"))      # new tablet app: draws the pointer itself
             sc["fps"] = min(sc["fps"], 60)
             sc["quality"] = min(sc["quality"], 90)
             if sc["on"]:
